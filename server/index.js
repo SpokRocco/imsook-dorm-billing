@@ -2,8 +2,15 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { toThaiBahtText } from './bahtText.js';
 import { buildBillFormulaDetails, runBillAuditSubAgent } from './billAuditAgent.js';
+
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -2238,6 +2245,181 @@ app.post('/api/meter-notes/prepare-next-month', async (req, res) => {
     target_month: nextPeriod.month,
     target_year_be: nextPeriod.year_be
   });
+});
+
+// 8. Local Wi-Fi / Network Printer Discovery & Direct Print (macOS CUPS + AirPrint/IPP)
+async function listInstalledPrinters() {
+  const [{ stdout: statusOut }, { stdout: deviceOut }] = await Promise.all([
+    execFileAsync('lpstat', ['-p', '-d'], { timeout: 4000 }).catch(() => ({ stdout: '' })),
+    execFileAsync('lpstat', ['-v'], { timeout: 4000 }).catch(() => ({ stdout: '' }))
+  ]);
+
+  let defaultPrinter = '';
+  const defMatch = statusOut.match(/system default destination:\s*(.+)/i);
+  if (defMatch) defaultPrinter = defMatch[1].trim();
+
+  const uriMap = {};
+  for (const line of deviceOut.split('\n')) {
+    const m = line.match(/^device for\s+([^:]+):\s*(.+)$/i);
+    if (m) uriMap[m[1].trim()] = m[2].trim();
+  }
+
+  const printers = [];
+  for (const line of statusOut.split('\n')) {
+    const m = line.match(/^printer\s+(\S+)\s+(.+)$/i);
+    if (!m) continue;
+    const name = m[1].trim();
+    const rest = m[2].trim();
+    const uri = uriMap[name] || '';
+    const isWifi = /^(dnssd|ipp|ipps|lpd|socket|http|https):\/\//i.test(uri);
+    const status = /disabled/i.test(rest)
+      ? 'disabled'
+      : /printing/i.test(rest)
+        ? 'printing'
+        : 'idle';
+    printers.push({
+      name,
+      display_name: name.replace(/_/g, ' '),
+      uri,
+      connection: isWifi ? 'wifi' : 'usb_or_local',
+      status,
+      is_default: name === defaultPrinter
+    });
+  }
+
+  return { defaultPrinter, printers };
+}
+
+app.get('/api/printers', async (req, res) => {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return res.json({
+      available: false,
+      cloud_mode: true,
+      printers: [],
+      discovered_wifi: [],
+      message: 'ระบบกำลังทำงานบน Cloud (Vercel) — กรุณาใช้ปุ่ม "เปิดหน้าต่างปริ้นท์ของเครื่อง / AirPrint" เพื่อค้นหาปริ้นท์เตอร์ Wi-Fi จากอุปกรณ์ของคุณ'
+    });
+  }
+
+  try {
+    const { defaultPrinter, printers } = await listInstalledPrinters();
+
+    // Scan live Wi-Fi / AirPrint (IPP) printers on the same home network
+    let discoveredWifi = [];
+    try {
+      const { stdout: ippOut } = await execFileAsync(
+        'ippfind',
+        ['_ipp._tcp', '--timeout', '2', '-x', 'echo', '{service_name}|||{service_uri}', ';'],
+        { timeout: 3500 }
+      ).catch(() => ({ stdout: '' }));
+
+      const seenUris = new Set(printers.map((p) => p.uri));
+      for (const row of ippOut.split('\n')) {
+        const parts = row.split('|||');
+        if (parts.length < 2) continue;
+        const serviceName = parts[0].trim();
+        const serviceUri = parts[1].trim();
+        if (!serviceUri || seenUris.has(serviceUri)) continue;
+        seenUris.add(serviceUri);
+        const alreadyInstalledByName = printers.some((p) =>
+          p.display_name.toLowerCase().includes(serviceName.toLowerCase()) ||
+          serviceName.toLowerCase().includes(p.display_name.toLowerCase())
+        );
+        discoveredWifi.push({
+          service_name: serviceName,
+          uri: serviceUri,
+          already_installed: alreadyInstalledByName
+        });
+      }
+    } catch {
+      // ippfind scan is optional
+    }
+
+    res.json({
+      available: true,
+      cloud_mode: false,
+      default_printer: defaultPrinter,
+      printers,
+      discovered_wifi: discoveredWifi
+    });
+  } catch (err) {
+    res.json({
+      available: false,
+      cloud_mode: false,
+      printers: [],
+      discovered_wifi: [],
+      error: err.message
+    });
+  }
+});
+
+app.post('/api/printers/add', async (req, res) => {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return res.status(400).json({ error: 'ไม่สามารถเพิ่มปริ้นท์เตอร์บนโหมด Cloud ได้' });
+  }
+  const rawName = String(req.body.name || '').trim();
+  const uri = String(req.body.uri || '').trim();
+  if (!rawName || !/^(ipp|ipps|dnssd):\/\/\S+$/i.test(uri)) {
+    return res.status(400).json({ error: 'ข้อมูลชื่อหรือ URI ของปริ้นท์เตอร์ Wi-Fi ไม่ถูกต้อง' });
+  }
+  const safeName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 60) || 'WiFi_Printer';
+  try {
+    await execFileAsync('lpadmin', ['-p', safeName, '-E', '-v', uri, '-m', 'everywhere'], { timeout: 8000 });
+    res.json({ success: true, printer_name: safeName, uri });
+  } catch (err) {
+    res.status(500).json({ error: `ไม่สามารถเชื่อมต่อปริ้นท์เตอร์ได้: ${err.message}` });
+  }
+});
+
+app.post('/api/printers/print', async (req, res) => {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return res.status(400).json({ error: 'โหมด Cloud ไม่สามารถสั่งพิมพ์ตรงไปที่เครื่องในบ้านได้ กรุณาใช้ปุ่มปริ้นท์ของอุปกรณ์ (AirPrint / Wi-Fi)' });
+  }
+
+  const printerName = String(req.body.printer_name || '').trim();
+  const pdfBase64 = String(req.body.pdf_base64 || '').trim();
+  const copies = Math.min(20, Math.max(1, Number(req.body.copies || 1)));
+  const orientation = req.body.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const jobTitle = String(req.body.job_title || 'DormBillingReport').replace(/[^a-zA-Z0-9ก-๙_-]/g, '_').slice(0, 60);
+
+  if (!printerName || !pdfBase64) {
+    return res.status(400).json({ error: 'กรุณาเลือกเครื่องปริ้นท์และส่งไฟล์เอกสาร PDF' });
+  }
+
+  const { printers } = await listInstalledPrinters();
+  const matched = printers.find((p) => p.name === printerName);
+  if (!matched) {
+    return res.status(404).json({ error: `ไม่พบเครื่องปริ้นท์ "${printerName}" ในระบบ` });
+  }
+
+  const cleanBase64 = pdfBase64.replace(/^data:application\/pdf;[^,]+,/, '');
+  const tmpFile = path.join(os.tmpdir(), `dorm-print-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.pdf`);
+
+  try {
+    await fs.writeFile(tmpFile, Buffer.from(cleanBase64, 'base64'));
+    const args = ['-d', matched.name, '-n', String(copies), '-t', jobTitle, '-o', 'media=A4'];
+    if (orientation === 'landscape') args.push('-o', 'landscape');
+    args.push(tmpFile);
+
+    const { stdout, stderr } = await execFileAsync('lp', args, { timeout: 15000 });
+    await recordLog({
+      action_type: 'PRINT_WIFI_REPORT',
+      description: `สั่งปริ้นท์รายงาน "${jobTitle}" ผ่านเครื่อง ${matched.display_name} (${copies} ชุด)`,
+      metadata: { printer_name: matched.name, copies, orientation }
+    });
+
+    res.json({
+      success: true,
+      printer_name: matched.name,
+      display_name: matched.display_name,
+      copies,
+      job_output: (stdout || stderr || '').trim()
+    });
+  } catch (err) {
+    res.status(500).json({ error: `สั่งปริ้นท์ไม่สำเร็จ: ${err.message}` });
+  } finally {
+    await fs.unlink(tmpFile).catch(() => {});
+  }
 });
 
 const PORT = process.env.PORT || 3045;

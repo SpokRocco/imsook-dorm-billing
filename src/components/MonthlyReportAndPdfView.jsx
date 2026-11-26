@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  FileSpreadsheet, FileDown, Printer, Eye, EyeOff, Sliders, CheckSquare, Square, FileText, Sparkles
+  FileSpreadsheet, FileDown, Printer, Eye, EyeOff, Sliders, CheckSquare, Square, FileText, Sparkles, Wifi
 } from 'lucide-react';
 import ReceiptHalfA4 from './ReceiptHalfA4.jsx';
+import WifiPrintModal from './WifiPrintModal.jsx';
 import { THAI_MONTHS, formatNumber, formatCurrency } from '../utils/bahtText.js';
 import { exportA4ElementsToPdf } from '../utils/pdfGenerator.js';
 
@@ -20,6 +21,7 @@ export default function MonthlyReportAndPdfView({
   const [loading, setLoading] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState('');
+  const [wifiPrintMode, setWifiPrintMode] = useState(null); // null | 'report' | 'pdf_half_a4'
 
   // Full Control Summary Report Options (Point 3.2)
   const [zoneFilter, setZoneFilter] = useState('');
@@ -197,6 +199,27 @@ export default function MonthlyReportAndPdfView({
     }
   };
 
+  const generateWifiPrintPdfBase64 = async () => {
+    if (wifiPrintMode === 'pdf_half_a4') {
+      if (!pdfPairs.length) throw new Error('กรุณาเลือกห้องพักอย่างน้อย 1 ห้อง');
+      await new Promise((r) => setTimeout(r, 120));
+      const validEls = pdfPairSheetsRef.current.filter(Boolean);
+      const { base64 } = await exportA4ElementsToPdf({
+        elements: validEls,
+        orientation: 'portrait',
+        returnBase64: true
+      });
+      return base64;
+    }
+    const validEls = reportSheetsRef.current.filter(Boolean);
+    const { base64 } = await exportA4ElementsToPdf({
+      elements: validEls,
+      orientation,
+      returnBase64: true
+    });
+    return base64;
+  };
+
   const dormName = settings?.dorm_name || 'หอพักอิ่มสุข';
 
   const columnDefs = [
@@ -292,6 +315,13 @@ export default function MonthlyReportAndPdfView({
                 <span>แผงควบคุมการแสดงผลบนกระดาษ A4 (Full Control)</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setWifiPrintMode('report')}
+                  className="bg-gradient-to-r from-[#0066EE] to-indigo-600 hover:opacity-95 text-white px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold shadow cursor-pointer flex items-center gap-1.5"
+                >
+                  <Wifi className="w-4 h-4" />
+                  <span>ปริ้นท์ผ่าน Wi-Fi</span>
+                </button>
                 <button
                   onClick={() => window.print()}
                   className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer flex items-center gap-1.5"
@@ -620,6 +650,15 @@ export default function MonthlyReportAndPdfView({
                 </button>
                 <button
                   type="button"
+                  disabled={!pdfPairs.length}
+                  onClick={() => setWifiPrintMode('pdf_half_a4')}
+                  className="bg-gradient-to-r from-[#0066EE] to-indigo-600 hover:opacity-95 disabled:opacity-60 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold shadow cursor-pointer flex items-center gap-1.5"
+                >
+                  <Wifi className="w-4 h-4" />
+                  <span>ปริ้นท์ผ่าน Wi-Fi</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold cursor-pointer flex items-center gap-1.5"
                 >
@@ -740,6 +779,20 @@ export default function MonthlyReportAndPdfView({
           </div>
         </div>
       )}
+
+      <WifiPrintModal
+        isOpen={Boolean(wifiPrintMode)}
+        onClose={() => setWifiPrintMode(null)}
+        documentTitle={
+          wifiPrintMode === 'pdf_half_a4'
+            ? `ใบเสร็จครึ่งA4_${dormName}_${billingMonth}_${billingYearBe}`
+            : `รายงานสรุปรายเดือน_${dormName}_${billingMonth}_${billingYearBe}`
+        }
+        orientation={wifiPrintMode === 'pdf_half_a4' ? 'portrait' : orientation}
+        onGeneratePdfBase64={generateWifiPrintPdfBase64}
+        onFallbackSystemPrint={() => window.print()}
+        showToast={showToast}
+      />
     </div>
   );
 }

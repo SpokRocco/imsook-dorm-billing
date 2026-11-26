@@ -10,7 +10,8 @@ export async function exportA4ElementsToPdf({
   filename = 'report.pdf',
   orientation = 'portrait',
   onProgress = null,
-  returnBlobUrl = false
+  returnBlobUrl = false,
+  returnBase64 = false
 }) {
   if (!elements || elements.length === 0) {
     throw new Error('ไม่มีหน้าเอกสารสำหรับสร้างไฟล์ PDF');
@@ -90,6 +91,12 @@ export async function exportA4ElementsToPdf({
     }
 
     pdf.addImage(dataUrl, 'PNG', offsetX, 0, drawW, drawH, undefined, 'FAST');
+  }
+
+  if (returnBase64) {
+    const dataUri = pdf.output('datauristring');
+    const base64 = dataUri.split(',')[1] || '';
+    return { pdf, base64 };
   }
 
   if (returnBlobUrl) {
