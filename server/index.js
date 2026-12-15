@@ -126,10 +126,50 @@ async function ensureZoneRecord(zoneName) {
   return created || null;
 }
 
-// 1. Health Check
+// 1. Health Check & Supabase Keep-Alive Trigger (AutoPost every 3-4 days)
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', project: 'dorm-billing-system', dorm_name: 'หอพักอิ่มสุข' });
 });
+
+async function handleKeepAlive(req, res) {
+  try {
+    const [{ data: zones, error: zErr }, { count: roomCount, error: rErr }] = await Promise.all([
+      supabase.from('dorm_zones').select('id').limit(1),
+      supabase.from('rooms').select('id', { count: 'exact', head: true })
+    ]);
+    if (zErr || rErr) {
+      return res.status(503).json({
+        status: 'error',
+        supabase_connected: false,
+        error: zErr?.message || rErr?.message
+      });
+    }
+
+    // Touch payment_settings.updated_at on POST (or ?write=1) so Supabase registers write activity without polluting logs
+    if (req.method === 'POST' || req.query.write === '1') {
+      const { data: firstSetting } = await supabase.from('payment_settings').select('id').limit(1).maybeSingle();
+      if (firstSetting?.id) {
+        await supabase
+          .from('payment_settings')
+          .update({ updated_at: new Date().toISOString() })
+          .eq('id', firstSetting.id);
+      }
+    }
+
+    res.json({
+      status: 'ok',
+      supabase_connected: true,
+      zones_sampled: (zones || []).length,
+      rooms_count: roomCount ?? 0,
+      triggered_at: new Date().toISOString()
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', supabase_connected: false, error: err.message });
+  }
+}
+
+app.get('/api/keepalive', handleKeepAlive);
+app.post('/api/keepalive', handleKeepAlive);
 
 // 1B. Dormitory Zones Endpoints (การแบ่งโซนบริเวณหอพัก)
 app.get('/api/zones', async (req, res) => {
