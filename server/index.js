@@ -931,6 +931,7 @@ app.post('/api/tenants', async (req, res) => {
       room_number: b.room_number || '',
       name: b.name,
       phone: b.phone || '',
+      line_id: b.line_id || '',
       id_card: b.id_card || '',
       id_card_image_url: b.id_card_image_url || null,
       house_reg_image_url: b.house_reg_image_url || null,
@@ -940,12 +941,38 @@ app.post('/api/tenants', async (req, res) => {
       occupant_count: Number(b.occupant_count ?? 1),
       deposit_amount: Number(b.deposit_amount ?? 2500),
       check_in_date: b.check_in_date || new Date().toISOString().slice(0, 10),
+      last_verified_at: new Date().toISOString(),
+      last_verified_period: b.last_verified_period || `${THAI_MONTHS[new Date().getMonth()]} ${new Date().getFullYear() + 543}`,
       is_active: b.is_active !== false,
       notes: b.notes || ''
     })
     .select()
     .single();
   if (error) return res.status(500).json({ error: error.message });
+
+  // Log initial deposit & monthly sync snapshot for this tenant
+  await Promise.all([
+    supabase.from('tenant_deposit_logs').insert({
+      tenant_id: data.id,
+      tenant_name: data.name,
+      room_id: data.room_id,
+      room_number: data.room_number,
+      event_type: 'initial_deposit',
+      deposit_amount: data.deposit_amount,
+      previous_amount: 0,
+      event_date: data.check_in_date || new Date().toISOString().slice(0, 10),
+      notes: b.notes || `ลงทะเบียนเงินมัดจำแรกเข้าห้อง ${data.room_number}`
+    }),
+    supabase.from('tenant_monthly_sync_logs').insert({
+      tenant_id: data.id,
+      tenant_name: data.name,
+      room_number: data.room_number,
+      sync_period: data.last_verified_period,
+      action_type: 'profile_create',
+      tenant_snapshot: data,
+      notes: `ลงทะเบียนผู้เช่าใหม่พร้อมยืนยันข้อมูล`
+    })
+  ]);
 
   // Also record initial stay in tenant_stays
   await supabase.from('tenant_stays').insert({
@@ -979,6 +1006,8 @@ app.post('/api/tenants', async (req, res) => {
 app.put('/api/tenants/:id', async (req, res) => {
   const { id } = req.params;
   const b = req.body;
+  const { data: beforeTenant } = await supabase.from('tenants').select('*').eq('id', id).maybeSingle();
+  const verifyPeriod = b.last_verified_period || `${THAI_MONTHS[new Date().getMonth()]} ${new Date().getFullYear() + 543}`;
   const { data, error } = await supabase
     .from('tenants')
     .update({
@@ -986,6 +1015,7 @@ app.put('/api/tenants/:id', async (req, res) => {
       room_number: b.room_number,
       name: b.name,
       phone: b.phone,
+      line_id: b.line_id ?? beforeTenant?.line_id ?? '',
       id_card: b.id_card,
       id_card_image_url: b.id_card_image_url ?? null,
       house_reg_image_url: b.house_reg_image_url ?? null,
@@ -996,6 +1026,8 @@ app.put('/api/tenants/:id', async (req, res) => {
       deposit_amount: Number(b.deposit_amount ?? 2500),
       check_in_date: b.check_in_date,
       check_out_date: b.check_out_date || null,
+      last_verified_at: new Date().toISOString(),
+      last_verified_period: verifyPeriod,
       is_active: b.is_active,
       notes: b.notes,
       updated_at: new Date().toISOString()
@@ -1004,6 +1036,37 @@ app.put('/api/tenants/:id', async (req, res) => {
     .select()
     .single();
   if (error) return res.status(500).json({ error: error.message });
+
+  // Keep deposit ledger & monthly sync log updated automatically
+  const prevDeposit = Number(beforeTenant?.deposit_amount ?? 0);
+  const nextDeposit = Number(data.deposit_amount ?? 0);
+  const logTasks = [
+    supabase.from('tenant_monthly_sync_logs').insert({
+      tenant_id: data.id,
+      tenant_name: data.name,
+      room_number: data.room_number,
+      sync_period: verifyPeriod,
+      action_type: 'profile_update',
+      tenant_snapshot: data,
+      notes: `อัปเดตและยืนยันข้อมูลผู้เช่า (${data.phone || '-'}${data.line_id ? `, LINE: ${data.line_id}` : ''})`
+    })
+  ];
+  if (beforeTenant && prevDeposit !== nextDeposit) {
+    logTasks.push(
+      supabase.from('tenant_deposit_logs').insert({
+        tenant_id: data.id,
+        tenant_name: data.name,
+        room_id: data.room_id,
+        room_number: data.room_number,
+        event_type: 'adjustment',
+        deposit_amount: nextDeposit,
+        previous_amount: prevDeposit,
+        event_date: new Date().toISOString().slice(0, 10),
+        notes: `ปรับยอดเงินมัดจำจาก ${prevDeposit.toLocaleString()} → ${nextDeposit.toLocaleString()} บาท`
+      })
+    );
+  }
+  await Promise.all(logTasks);
 
   await recordLog({
     action_type: b.is_active === false ? 'TENANT_MOVE_OUT' : 'TENANT_UPDATED',
@@ -1014,10 +1077,217 @@ app.put('/api/tenants/:id', async (req, res) => {
     description: b.is_active === false
       ? `ผู้เช่า "${data.name}" ย้ายออกจากห้อง ${data.room_number}`
       : `อัปเดตประวัติ/เอกสารผู้เช่า "${data.name}" ห้อง ${data.room_number}`,
-    metadata: { id: data.id, room_number: data.room_number, has_id_card_img: Boolean(data.id_card_image_url), has_house_reg_img: Boolean(data.house_reg_image_url) }
+    metadata: { id: data.id, room_number: data.room_number, line_id: data.line_id, verified_period: verifyPeriod, has_id_card_img: Boolean(data.id_card_image_url), has_house_reg_img: Boolean(data.house_reg_image_url) }
   });
 
   res.json(data);
+});
+
+// Monthly Tenant Roster Verification & Sync Log Endpoints
+app.get('/api/tenants/sync-logs', async (req, res) => {
+  const { data, error } = await supabase
+    .from('tenant_monthly_sync_logs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(150);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/tenants/:id/verify-monthly', async (req, res) => {
+  const { id } = req.params;
+  const syncPeriod = String(req.body.sync_period || `${THAI_MONTHS[new Date().getMonth()]} ${new Date().getFullYear() + 543}`);
+  const syncDate = req.body.sync_date || new Date().toISOString().slice(0, 10);
+  const { data: tenant, error: tErr } = await supabase.from('tenants').select('*').eq('id', id).single();
+  if (tErr || !tenant) return res.status(404).json({ error: 'ไม่พบข้อมูลผู้เช่า' });
+
+  const nowIso = new Date().toISOString();
+  const { data: updated, error: uErr } = await supabase
+    .from('tenants')
+    .update({
+      last_verified_at: nowIso,
+      last_verified_period: syncPeriod,
+      updated_at: nowIso
+    })
+    .eq('id', id)
+    .select()
+    .single();
+  if (uErr) return res.status(500).json({ error: uErr.message });
+
+  await supabase.from('tenant_monthly_sync_logs').insert({
+    tenant_id: updated.id,
+    tenant_name: updated.name,
+    room_number: updated.room_number,
+    sync_period: syncPeriod,
+    sync_date: syncDate,
+    action_type: 'monthly_confirm',
+    tenant_snapshot: updated,
+    notes: req.body.notes || `ยืนยันสถานะผู้เช่าประจำงวด ${syncPeriod} (ณ วันที่ ${syncDate})`
+  });
+
+  await recordLog({
+    action_type: 'TENANT_MONTHLY_VERIFIED',
+    room_id: updated.room_id,
+    room_number: updated.room_number,
+    tenant_id: updated.id,
+    tenant_name: updated.name,
+    description: `ยืนยันซิงค์ข้อมูลผู้เช่า "${updated.name}" ห้อง ${updated.room_number} ประจำงวด ${syncPeriod} (วันที่ ${syncDate})`
+  });
+
+  res.json(updated);
+});
+
+app.post('/api/tenants/sync-all-monthly', async (req, res) => {
+  const syncPeriod = String(req.body.sync_period || `${THAI_MONTHS[new Date().getMonth()]} ${new Date().getFullYear() + 543}`);
+  const syncDate = req.body.sync_date || new Date().toISOString().slice(0, 10);
+  const { data: activeTenants, error } = await supabase.from('tenants').select('*').eq('is_active', true);
+  if (error) return res.status(500).json({ error: error.message });
+
+  const nowIso = new Date().toISOString();
+  await supabase
+    .from('tenants')
+    .update({ last_verified_at: nowIso, last_verified_period: syncPeriod, updated_at: nowIso })
+    .eq('is_active', true);
+
+  const logRows = (activeTenants || []).map((t) => ({
+    tenant_id: t.id,
+    tenant_name: t.name,
+    room_number: t.room_number,
+    sync_period: syncPeriod,
+    sync_date: syncDate,
+    action_type: 'roster_sync',
+    tenant_snapshot: { ...t, last_verified_at: nowIso, last_verified_period: syncPeriod },
+    notes: `ซิงค์ยืนยันรายชื่อผู้เช่าทั้งหอประจำงวด ${syncPeriod}`
+  }));
+  if (logRows.length > 0) {
+    await supabase.from('tenant_monthly_sync_logs').insert(logRows);
+  }
+
+  await recordLog({
+    action_type: 'TENANT_ROSTER_SYNCED',
+    description: `ซิงค์ยืนยันข้อมูลผู้เช่าทั้งหอประจำงวด ${syncPeriod} จำนวน ${logRows.length} คน (วันที่ ${syncDate})`
+  });
+
+  res.json({ success: true, synced_count: logRows.length, sync_period: syncPeriod, sync_date: syncDate });
+});
+
+// Deposit Ledger & Move-Out Settlement Endpoints
+app.get('/api/deposits/ledger', async (req, res) => {
+  const [
+    { data: tenants, error: tErr },
+    { data: depositLogs },
+    { data: settlements }
+  ] = await Promise.all([
+    supabase.from('tenants').select('*').order('is_active', { ascending: false }).order('room_number', { ascending: true }),
+    supabase.from('tenant_deposit_logs').select('*').order('event_date', { ascending: false }).order('created_at', { ascending: false }).limit(300),
+    supabase.from('move_out_settlements').select('*').order('settlement_date', { ascending: false }).order('created_at', { ascending: false }).limit(100)
+  ]);
+  if (tErr) return res.status(500).json({ error: tErr.message });
+
+  const activeTenants = (tenants || []).filter((t) => t.is_active);
+  const totalDepositHeld = activeTenants.reduce((s, t) => s + Number(t.deposit_amount || 0), 0);
+  const totalRefunded = (settlements || []).reduce((s, x) => s + Math.max(0, Number(x.net_refund_amount || 0)), 0);
+  const totalDeducted = (settlements || []).reduce((s, x) => s + Number(x.total_charges || 0), 0);
+
+  res.json({
+    summary: {
+      active_tenants_count: activeTenants.length,
+      total_deposit_held: totalDepositHeld,
+      settlements_count: (settlements || []).length,
+      total_refunded: totalRefunded,
+      total_deducted: totalDeducted
+    },
+    active_tenants: activeTenants,
+    deposit_logs: depositLogs || [],
+    settlements: settlements || []
+  });
+});
+
+app.post('/api/settlements', async (req, res) => {
+  const b = req.body;
+  const depositHeld = Number(b.deposit_held ?? 0);
+  const finalRoomRate = Number(b.final_room_rate ?? 0);
+  const finalWaterTotal = Number(b.final_water_total ?? 0);
+  const finalElectricTotal = Number(b.final_electric_total ?? 0);
+  const cleaningFee = Number(b.cleaning_fee ?? 0);
+  const damageFee = Number(b.damage_fee ?? 0);
+  const otherDeductions = Number(b.other_deductions ?? 0);
+  const totalCharges = finalRoomRate + finalWaterTotal + finalElectricTotal + cleaningFee + damageFee + otherDeductions;
+  const netRefundAmount = depositHeld - totalCharges;
+  const settlementDate = b.settlement_date || new Date().toISOString().slice(0, 10);
+
+  const { data: settlement, error } = await supabase
+    .from('move_out_settlements')
+    .insert({
+      tenant_id: b.tenant_id || null,
+      tenant_name: String(b.tenant_name || ''),
+      room_id: b.room_id || null,
+      room_number: String(b.room_number || ''),
+      settlement_date: settlementDate,
+      billing_month: String(b.billing_month || ''),
+      billing_year_be: Number(b.billing_year_be || 2570),
+      deposit_held: depositHeld,
+      final_room_rate: finalRoomRate,
+      final_water_total: finalWaterTotal,
+      final_electric_total: finalElectricTotal,
+      cleaning_fee: cleaningFee,
+      damage_fee: damageFee,
+      other_deductions: otherDeductions,
+      deduction_notes: String(b.deduction_notes || ''),
+      total_charges: totalCharges,
+      net_refund_amount: netRefundAmount,
+      status: 'settled'
+    })
+    .select()
+    .single();
+  if (error) return res.status(500).json({ error: error.message });
+
+  // Record in deposit logs (deduction / refund)
+  await supabase.from('tenant_deposit_logs').insert({
+    tenant_id: b.tenant_id || null,
+    tenant_name: String(b.tenant_name || ''),
+    room_id: b.room_id || null,
+    room_number: String(b.room_number || ''),
+    event_type: netRefundAmount >= 0 ? 'refund' : 'deduction',
+    deposit_amount: Math.max(0, netRefundAmount),
+    previous_amount: depositHeld,
+    event_date: settlementDate,
+    notes: `สรุปย้ายออกห้อง ${b.room_number}: มัดจำ ${depositHeld.toLocaleString()} − หักรวม ${totalCharges.toLocaleString()} = ${netRefundAmount >= 0 ? `คืนเงิน ${netRefundAmount.toLocaleString()} บ.` : `เก็บเพิ่ม ${Math.abs(netRefundAmount).toLocaleString()} บ.`}${b.deduction_notes ? ` (${b.deduction_notes})` : ''}`
+  });
+
+  // Optionally mark tenant moved out & set room vacant
+  if (b.mark_moved_out && b.tenant_id) {
+    await supabase.from('tenants').update({ is_active: false, check_out_date: settlementDate, updated_at: new Date().toISOString() }).eq('id', b.tenant_id);
+    await supabase.from('tenant_stays').update({ end_date: settlementDate, status: 'completed' }).eq('tenant_id', b.tenant_id).eq('status', 'active');
+    await supabase.from('tenant_stays').insert({
+      tenant_id: b.tenant_id,
+      tenant_name: String(b.tenant_name || ''),
+      room_id: b.room_id || null,
+      room_number: String(b.room_number || ''),
+      event_type: 'move_out',
+      rate_amount: finalRoomRate,
+      deposit_amount: depositHeld,
+      start_date: settlementDate,
+      end_date: settlementDate,
+      status: 'completed',
+      notes: `สรุปย้ายออกและเคลียร์เงินมัดจำ (${netRefundAmount >= 0 ? `คืน ${netRefundAmount.toLocaleString()} บ.` : `เก็บเพิ่ม ${Math.abs(netRefundAmount).toLocaleString()} บ.`})`
+    });
+    if (b.room_id) {
+      await supabase.from('rooms').update({ status: 'vacant', updated_at: new Date().toISOString() }).eq('id', b.room_id);
+    }
+  }
+
+  await recordLog({
+    action_type: 'MOVE_OUT_SETTLEMENT',
+    room_id: b.room_id || null,
+    room_number: String(b.room_number || ''),
+    tenant_id: b.tenant_id || null,
+    tenant_name: String(b.tenant_name || ''),
+    amount: netRefundAmount,
+    description: `สรุปบัญชีย้ายออกห้อง ${b.room_number} (${b.tenant_name}): มัดจำ ${depositHeld.toLocaleString()} − ยอดหัก ${totalCharges.toLocaleString()} = ${netRefundAmount >= 0 ? `คืนผู้เช่า ${netRefundAmount.toLocaleString()} บ.` : `ผู้เช่าชำระเพิ่ม ${Math.abs(netRefundAmount).toLocaleString()} บ.`}`
+  });
+
+  res.json(settlement);
 });
 
 // Room Transfer / Stay Event Endpoint (ย้ายห้อง / เข้าพักใหม่ / แจ้งย้ายออก พร้อมบันทึกประวัติย้อนหลัง)
@@ -1778,6 +2048,14 @@ app.get('/api/meter-notes', async (req, res) => {
         is_vacant: isVacant,
         is_maintenance: isMaintenance,
         rental_type: r.rental_type,
+        tenant_phone: activeTenant?.phone || '',
+        tenant_line_id: activeTenant?.line_id || '',
+        payment_status: cNote.payment_status || cInv?.payment_status || 'unpaid',
+        paid_amount: Number(cNote.paid_amount ?? cInv?.paid_amount ?? 0),
+        paid_at: cNote.paid_at || cInv?.paid_at || null,
+        payment_method: cNote.payment_method || cInv?.payment_method || '',
+        slip_image_url: cNote.slip_image_url || cInv?.slip_image_url || '',
+        payment_note: cNote.payment_note || cInv?.payment_note || '',
         has_saved_note: isRecorded,
         is_recorded: isRecorded,
         invoice_id: cInv?.id || null,
@@ -1821,6 +2099,14 @@ app.get('/api/meter-notes', async (req, res) => {
       rental_type: r.rental_type,
       tenant_id: isVacant ? null : (activeTenant?.id || null),
       tenant_name: cInv?.tenant_name || (isVacant ? '' : (activeTenant?.name || '')),
+      tenant_phone: isVacant ? '' : (activeTenant?.phone || ''),
+      tenant_line_id: isVacant ? '' : (activeTenant?.line_id || ''),
+      payment_status: cInv?.payment_status || 'unpaid',
+      paid_amount: Number(cInv?.paid_amount ?? 0),
+      paid_at: cInv?.paid_at || null,
+      payment_method: cInv?.payment_method || '',
+      slip_image_url: cInv?.slip_image_url || '',
+      payment_note: cInv?.payment_note || '',
       billing_month: billingMonth,
       billing_month_num: getMonthNumber(billingMonth),
       billing_year_be: billingYearBe,
@@ -1883,6 +2169,13 @@ app.get('/api/meter-notes', async (req, res) => {
   const pendingCount = allItems.filter((i) => !i.is_recorded && !i.is_vacant).length;
   const totalProjectedRevenue = allItems.reduce((s, i) => s + Number(i.total_amount || 0), 0);
   const recordedRevenue = allItems.filter((i) => i.is_recorded).reduce((s, i) => s + Number(i.total_amount || 0), 0);
+  const paidItems = allItems.filter((i) => i.is_recorded && i.payment_status === 'paid');
+  const overdueItems = allItems.filter((i) => i.is_recorded && i.payment_status === 'overdue');
+  const unpaidItems = allItems.filter((i) => i.is_recorded && i.payment_status !== 'paid');
+  const collectedRevenue = allItems
+    .filter((i) => i.is_recorded)
+    .reduce((s, i) => s + (i.payment_status === 'paid' ? Number(i.paid_amount || i.total_amount || 0) : Number(i.paid_amount || 0)), 0);
+  const outstandingRevenue = Math.max(0, recordedRevenue - collectedRevenue);
   const totalElectricUnits = allItems.reduce((s, i) => s + Number(i.electric_units || 0), 0);
   const totalWaterUnits = allItems.reduce((s, i) => s + Number(i.water_units || 0), 0);
 
@@ -1930,6 +2223,11 @@ app.get('/api/meter-notes', async (req, res) => {
       completion_pct: activeRoomsCount > 0 ? Math.round((recordedCount / activeRoomsCount) * 100) : (allItems.length > 0 ? 100 : 0),
       total_projected_revenue: totalProjectedRevenue,
       recorded_revenue: recordedRevenue,
+      paid_count: paidItems.length,
+      unpaid_count: unpaidItems.length,
+      overdue_count: overdueItems.length,
+      collected_revenue: collectedRevenue,
+      outstanding_revenue: outstandingRevenue,
       total_electric_units: totalElectricUnits,
       total_water_units: totalWaterUnits,
       anomalies
@@ -1947,6 +2245,154 @@ app.get('/api/meter-notes', async (req, res) => {
       total_amount: i.total_amount,
       edit_count: i.edit_count
     }))
+  });
+});
+
+// Payment Tracking & Slip Verification Endpoint (syncs monthly_meter_notes + invoices)
+app.patch('/api/meter-notes/:roomNumber/payment', async (req, res) => {
+  const roomNumber = decodeURIComponent(req.params.roomNumber);
+  const b = req.body;
+  const billingMonth = String(b.billing_month || '').trim();
+  const billingYearBe = Number(b.billing_year_be || 2570);
+  const paymentStatus = ['unpaid', 'paid', 'overdue', 'partial'].includes(b.payment_status) ? b.payment_status : 'paid';
+
+  if (!billingMonth) return res.status(400).json({ error: 'กรุณาระบุเดือนที่ต้องการอัปเดตสถานะการชำระเงิน' });
+
+  const { data: noteRow } = await supabase
+    .from('monthly_meter_notes')
+    .select('*')
+    .eq('room_number', roomNumber)
+    .eq('billing_month', billingMonth)
+    .eq('billing_year_be', billingYearBe)
+    .maybeSingle();
+
+  const totalDue = Number(noteRow?.total_amount ?? b.total_amount ?? 0);
+  const paidAmount = paymentStatus === 'paid'
+    ? Number(b.paid_amount || totalDue)
+    : paymentStatus === 'unpaid' || paymentStatus === 'overdue'
+      ? 0
+      : Number(b.paid_amount ?? 0);
+
+  const nowIso = new Date().toISOString();
+  const patch = {
+    payment_status: paymentStatus,
+    paid_amount: paidAmount,
+    paid_at: paymentStatus === 'paid' || paymentStatus === 'partial' ? (b.paid_at || nowIso) : null,
+    payment_method: String(b.payment_method || (paymentStatus === 'paid' ? 'โอนเงิน' : '')),
+    slip_image_url: b.slip_image_url !== undefined ? String(b.slip_image_url || '') : (noteRow?.slip_image_url || ''),
+    slip_verified_by: paymentStatus === 'paid' ? String(b.verified_by || 'admin') : '',
+    slip_verified_at: paymentStatus === 'paid' ? nowIso : null,
+    payment_note: String(b.payment_note ?? noteRow?.payment_note ?? ''),
+    updated_at: nowIso
+  };
+
+  if (noteRow?.id) {
+    const { error } = await supabase.from('monthly_meter_notes').update(patch).eq('id', noteRow.id);
+    if (error) return res.status(500).json({ error: error.message });
+  }
+
+  // Sync to invoices table too
+  await supabase
+    .from('invoices')
+    .update({ ...patch, status: paymentStatus === 'paid' ? 'paid' : 'pending' })
+    .eq('room_number', roomNumber)
+    .eq('billing_month', billingMonth)
+    .eq('billing_year_be', billingYearBe)
+    .eq('invoice_type', 'monthly');
+
+  const statusThai = paymentStatus === 'paid' ? 'ชำระแล้ว' : paymentStatus === 'overdue' ? 'ค้างชำระ' : paymentStatus === 'partial' ? 'ชำระบางส่วน' : 'รอชำระ';
+  await recordLog({
+    action_type: 'PAYMENT_STATUS_UPDATED',
+    room_id: noteRow?.room_id || null,
+    room_number: roomNumber,
+    tenant_id: noteRow?.tenant_id || null,
+    tenant_name: noteRow?.tenant_name || '',
+    amount: paidAmount,
+    description: `อัปเดตการชำระเงินห้อง ${roomNumber} (${billingMonth} ${billingYearBe}): ${statusThai} ฿${paidAmount.toLocaleString()}${patch.slip_image_url ? ' [แนบสลิปแล้ว]' : ''}`
+  });
+
+  res.json({ success: true, room_number: roomNumber, billing_month: billingMonth, billing_year_be: billingYearBe, ...patch });
+});
+
+// LINE OA Bill Template & Flex Message Preview Endpoint (uses tenant LINE ID + ready for LINE Messaging API)
+app.get('/api/line/template/:roomNumber', async (req, res) => {
+  const roomNumber = decodeURIComponent(req.params.roomNumber);
+  const billingMonth = String(req.query.billing_month || 'มกราคม');
+  const billingYearBe = Number(req.query.billing_year_be || 2570);
+
+  const [{ data: settings }, { data: room }, { data: tenant }, { data: note }] = await Promise.all([
+    supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
+    supabase.from('rooms').select('*').eq('room_number', roomNumber).maybeSingle(),
+    supabase.from('tenants').select('*').eq('room_number', roomNumber).eq('is_active', true).maybeSingle(),
+    supabase.from('monthly_meter_notes').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle()
+  ]);
+
+  const dormName = settings?.dorm_name || 'หอพักอิ่มสุข';
+  const tenantName = note?.tenant_name || tenant?.name || '-';
+  const roomRate = Number(note?.room_rate ?? room?.monthly_rate ?? 0);
+  const waterTotal = Number(note?.water_total ?? 0);
+  const elecTotal = Number(note?.electric_total ?? 0);
+  const otherAmt = Number(note?.other_amount ?? 0);
+  const totalAmt = Number(note?.total_amount ?? (roomRate + waterTotal + elecTotal + otherAmt));
+  const waterDetail = note?.water_calc_type === 'meter'
+    ? `มิเตอร์ ${note.water_prev || '-'} → ${note.water_curr || '-'} (${note.water_units || 0} หน่วย)`
+    : 'เหมาจ่าย';
+  const elecDetail = `มิเตอร์ ${note?.electric_prev || '-'} → ${note?.electric_curr || '-'} (${note?.electric_units || 0} หน่วย)`;
+
+  const textMessage = [
+    `🏠 แจ้งค่าเช่าประจำเดือน ${billingMonth} ${billingYearBe}`,
+    `📍 ${dormName} — ห้อง ${roomNumber} (${room?.zone || ''})`,
+    `👤 ผู้เช่า: ${tenantName}`,
+    `──────────────────`,
+    `• ค่าห้อง: ${roomRate.toLocaleString()} บาท`,
+    `• ค่าน้ำ (${waterDetail}): ${waterTotal.toLocaleString()} บาท`,
+    `• ค่าไฟ (${elecDetail}): ${elecTotal.toLocaleString()} บาท`,
+    ...(otherAmt !== 0 ? [`• ${note?.other_description || 'รายการอื่นๆ'}: ${otherAmt.toLocaleString()} บาท`] : []),
+    `──────────────────`,
+    `💰 รวมยอดชำระทั้งสิ้น: ${totalAmt.toLocaleString()} บาท`,
+    `(${toThaiBahtText(totalAmt)})`,
+    ``,
+    `🏦 โอนเข้าบัญชี: ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'}`,
+    `ชื่อบัญชี: ${settings?.account_holder || 'นาง เอมอร ไทยนอ'}`,
+    `🙏 โอนแล้วกรุณาส่งสลิปกลับมาในแชทนี้ได้เลยครับ`
+  ].join('\n');
+
+  const flexTemplate = {
+    type: 'bubble',
+    header: {
+      type: 'box',
+      layout: 'vertical',
+      backgroundColor: '#0066EE',
+      contents: [
+        { type: 'text', text: `${dormName} • แจ้งบิลรายเดือน`, color: '#FFFFFF', weight: 'bold', size: 'sm' },
+        { type: 'text', text: `ห้อง ${roomNumber} • ${billingMonth} ${billingYearBe}`, color: '#DBEAFE', size: 'xs', margin: 'xs' }
+      ]
+    },
+    body: {
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'sm',
+      contents: [
+        { type: 'text', text: `ผู้เช่า: ${tenantName}`, weight: 'bold', size: 'md' },
+        { type: 'separator' },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ค่าห้องพัก', size: 'sm', color: '#555555' }, { type: 'text', text: `฿${roomRate.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าน้ำ (${waterDetail})`, size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: `฿${waterTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าไฟ (${elecDetail})`, size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: `฿${elecTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'separator' },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ยอดรวมสุทธิ', weight: 'bold', size: 'md' }, { type: 'text', text: `฿${totalAmt.toLocaleString()}`, weight: 'bold', size: 'lg', color: '#059669', align: 'end' }] },
+        { type: 'text', text: `โอนบัญชี ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'} (${settings?.account_holder || 'นาง เอมอร ไทยนอ'})`, size: 'xs', color: '#64748B', wrap: true, margin: 'md' }
+      ]
+    }
+  };
+
+  res.json({
+    room_number: roomNumber,
+    tenant_name: tenantName,
+    tenant_phone: tenant?.phone || '',
+    tenant_line_id: tenant?.line_id || '',
+    line_oa_configured: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN),
+    text_message: textMessage,
+    flex_message_template: flexTemplate
   });
 });
 

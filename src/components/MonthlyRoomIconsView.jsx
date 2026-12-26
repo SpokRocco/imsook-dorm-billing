@@ -2,9 +2,11 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Home, DoorOpen, CheckCircle2, Clock, AlertTriangle, Search, Sparkles,
   Building2, Layers, MapPin, ChevronLeft, ChevronRight, X, Calculator,
-  History, SlidersHorizontal, ArrowUpRight, ArrowDownRight, Minus, Plus, Save, RefreshCw, RotateCcw, Lock, Unlock
+  History, SlidersHorizontal, ArrowUpRight, ArrowDownRight, Minus, Plus, Save, RefreshCw, RotateCcw, Lock, Unlock,
+  Footprints, CreditCard, Upload, MessageCircle, Copy, ExternalLink
 } from 'lucide-react';
 import { THAI_MONTHS, formatCurrency, toThaiBahtText } from '../utils/bahtText.js';
+import QuickMeterWalkthroughModal from './QuickMeterWalkthroughModal.jsx';
 
 const ZONE_THEMES = {
   amber: {
@@ -135,6 +137,14 @@ export default function MonthlyRoomIconsView({
   const [retroactiveMode, setRetroactiveMode] = useState(false);
   const [correctionReason, setCorrectionReason] = useState('แก้ไขตัวเลขมิเตอร์ที่จดคลาดเคลื่อน (Human Error)');
 
+  // Quick Meter Walk-Through + Payment Tracking + LINE OA Template states
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'paid' | 'unpaid' | 'overdue'
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [linePreview, setLinePreview] = useState(null);
+  const [loadingLine, setLoadingLine] = useState(false);
+  const [showFlexJson, setShowFlexJson] = useState(false);
+
   const fetchRoomsData = useCallback(async () => {
     setLoading(true);
     try {
@@ -167,6 +177,9 @@ export default function MonthlyRoomIconsView({
       if (statusFilter === 'recorded' && !item.is_recorded) return false;
       if (statusFilter === 'unrecorded' && (item.is_recorded || item.is_vacant)) return false;
       if (statusFilter === 'vacant' && !item.is_vacant) return false;
+      if (paymentFilter === 'paid' && !(item.is_recorded && item.payment_status === 'paid')) return false;
+      if (paymentFilter === 'unpaid' && !(item.is_recorded && item.payment_status !== 'paid')) return false;
+      if (paymentFilter === 'overdue' && !(item.is_recorded && item.payment_status === 'overdue')) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchRoom = (item.room_number || '').toLowerCase().includes(q);
@@ -175,7 +188,7 @@ export default function MonthlyRoomIconsView({
       }
       return true;
     });
-  }, [allItems, zoneFilter, statusFilter, searchQuery]);
+  }, [allItems, zoneFilter, statusFilter, paymentFilter, searchQuery]);
 
   // Group filtered items by Zone in defined dorm_zones order
   const groupedByZone = useMemo(() => {
@@ -213,8 +226,81 @@ export default function MonthlyRoomIconsView({
       water_custom_override: item.water_calc_type === 'flat'
     });
     setActiveRoomDraft(prepared);
+    setLinePreview(null);
+    setShowFlexJson(false);
     setRetroactiveMode(Boolean(item.edit_count > 0 && item.is_recorded));
     setCorrectionReason(item.admin_correction_reason || 'แก้ไขตัวเลขมิเตอร์ที่จดคลาดเคลื่อน (Human Error)');
+  };
+
+  const handleSlipUpload = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      updateDraftField('slip_image_url', String(reader.result || ''));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSavePaymentStatus = async (overrideStatus = null) => {
+    if (!activeRoomDraft?.room_number) return;
+    setSavingPayment(true);
+    try {
+      const nextStatus = overrideStatus || activeRoomDraft.payment_status || 'paid';
+      const res = await fetch(`/api/meter-notes/${encodeURIComponent(activeRoomDraft.room_number)}/payment`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          billing_month: billingMonth,
+          billing_year_be: billingYearBe,
+          payment_status: nextStatus,
+          paid_amount: nextStatus === 'paid' ? Number(activeRoomDraft.total_amount || 0) : Number(activeRoomDraft.paid_amount || 0),
+          payment_method: activeRoomDraft.payment_method || 'โอนเงิน',
+          slip_image_url: activeRoomDraft.slip_image_url || '',
+          payment_note: activeRoomDraft.payment_note || '',
+          total_amount: Number(activeRoomDraft.total_amount || 0)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'อัปเดตสถานะการชำระเงินไม่สำเร็จ');
+
+      setActiveRoomDraft((prev) => (prev ? { ...prev, ...data } : prev));
+      if (showToast) {
+        const th = nextStatus === 'paid' ? 'ยืนยันชำระแล้ว' : nextStatus === 'overdue' ? 'ทำเครื่องหมายค้างชำระ' : 'อัปเดตสถานะรอชำระ';
+        showToast(`${th} ห้อง ${activeRoomDraft.room_number} เรียบร้อย`);
+      }
+      await fetchRoomsData();
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleLoadLineTemplate = async () => {
+    if (!activeRoomDraft?.room_number) return;
+    setLoadingLine(true);
+    try {
+      const res = await fetch(
+        `/api/line/template/${encodeURIComponent(activeRoomDraft.room_number)}?billing_month=${encodeURIComponent(billingMonth)}&billing_year_be=${billingYearBe}`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'โหลด LINE OA Template ไม่สำเร็จ');
+      setLinePreview(data);
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    } finally {
+      setLoadingLine(false);
+    }
+  };
+
+  const handleCopyLineText = async () => {
+    if (!linePreview?.text_message) return;
+    try {
+      await navigator.clipboard.writeText(linePreview.text_message);
+      if (showToast) showToast('คัดลอกข้อความแจ้งบิลสำหรับส่งเข้า LINE เรียบร้อย!');
+    } catch {
+      if (showToast) showToast('กรุณาคัดลอกจากกล่องข้อความด้านล่าง', 'error');
+    }
   };
 
   const setDraftOccupancyStatus = (nextOccStatus) => {
@@ -475,6 +561,14 @@ export default function MonthlyRoomIconsView({
             </select>
 
             <button
+              onClick={() => setWalkthroughOpen(true)}
+              className="bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-105 text-white font-extrabold px-4 py-2 rounded-2xl text-xs sm:text-sm shadow-md shadow-emerald-500/20 cursor-pointer flex items-center gap-1.5 min-h-[42px] transition"
+            >
+              <Footprints className="w-4 h-4" />
+              <span>เดินจดมิเตอร์เร็ว</span>
+            </button>
+
+            <button
               onClick={handleTogglePeriodLock}
               disabled={loading}
               title={
@@ -675,6 +769,43 @@ export default function MonthlyRoomIconsView({
                 {summary.vacant_count || 0} ห้อง
               </div>
             </button>
+
+            {/* Payment Tracking Live Strip */}
+            <div className="col-span-2 sm:col-span-4 rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-extrabold text-slate-700 flex items-center gap-1">
+                  <CreditCard className="w-4 h-4 text-emerald-600" />
+                  <span>ติดตามการชำระเงิน:</span>
+                </span>
+                <span className="font-bold text-emerald-700">
+                  เก็บแล้ว <strong>฿{formatCurrency(summary.collected_revenue || 0)}</strong> ({summary.paid_count || 0} ห้อง)
+                </span>
+                <span className="font-bold text-rose-600">
+                  รอชำระ/ค้าง <strong>฿{formatCurrency(summary.outstanding_revenue || 0)}</strong> ({summary.unpaid_count || 0} ห้อง)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'paid', label: `ชำระแล้ว (${summary.paid_count || 0})` },
+                  { id: 'unpaid', label: `รอโอน (${summary.unpaid_count || 0})` },
+                  { id: 'overdue', label: `ค้างชำระ (${summary.overdue_count || 0})` }
+                ].map((pf) => (
+                  <button
+                    key={pf.id}
+                    type="button"
+                    onClick={() => setPaymentFilter(pf.id)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold cursor-pointer transition ${
+                      paymentFilter === pf.id
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {pf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -889,6 +1020,23 @@ export default function MonthlyRoomIconsView({
                                 )}
                               </span>
 
+                              {isRec && (
+                                <span
+                                  className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                    room.payment_status === 'paid'
+                                      ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                      : room.payment_status === 'overdue'
+                                        ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {room.payment_status === 'paid'
+                                    ? `💸 ชำระแล้ว${room.slip_image_url ? ' ✓สลิป' : ''}`
+                                    : room.payment_status === 'overdue'
+                                      ? '⚠️ ค้างชำระ'
+                                      : '⏳ รอโอน'}
+                                </span>
+                              )}
                               {room.edit_count > 0 && (
                                 <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-800">
                                   แก้ไข {room.edit_count} ครั้ง
@@ -1397,6 +1545,177 @@ export default function MonthlyRoomIconsView({
                   </span>
                 </div>
               </div>
+
+              {/* PAYMENT TRACKING & SLIP VERIFICATION PANEL */}
+              <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950 flex items-center gap-1.5 text-sm">
+                    <CreditCard className="w-4 h-4 text-emerald-600" />
+                    <span>ยืนยันการโอนเงิน &amp; แนบสลิป (Payment Tracking)</span>
+                  </span>
+                  <span className={`px-2.5 py-0.5 rounded-full font-extrabold ${
+                    activeRoomDraft.payment_status === 'paid'
+                      ? 'bg-emerald-600 text-white'
+                      : activeRoomDraft.payment_status === 'overdue'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-amber-200 text-amber-900'
+                  }`}>
+                    {activeRoomDraft.payment_status === 'paid' ? 'ชำระเงินแล้ว' : activeRoomDraft.payment_status === 'overdue' ? 'ค้างชำระ' : 'รอชำระเงิน'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">ช่องทางชำระ</label>
+                    <select
+                      value={activeRoomDraft.payment_method || 'โอนเงิน'}
+                      onChange={(e) => updateDraftField('payment_method', e.target.value)}
+                      className="w-full border border-emerald-300 rounded-xl px-2.5 py-2 bg-white font-bold"
+                    >
+                      <option value="โอนเงิน">โอนเงิน (ธ.ก.ส.)</option>
+                      <option value="พร้อมเพย์">พร้อมเพย์ QR</option>
+                      <option value="เงินสด">เงินสด</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">หมายเหตุการชำระ</label>
+                    <input
+                      value={activeRoomDraft.payment_note || ''}
+                      onChange={(e) => updateDraftField('payment_note', e.target.value)}
+                      placeholder="เช่น โอนครบแล้ว / ผ่อนจ่าย..."
+                      className="w-full border border-emerald-300 rounded-xl px-2.5 py-2 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">แนบสลิปโอนเงิน</label>
+                    <label className="w-full border border-dashed border-emerald-400 rounded-xl px-2.5 py-2 bg-white hover:bg-emerald-50 flex items-center justify-center gap-1.5 font-extrabold text-emerald-800 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{activeRoomDraft.slip_image_url ? 'เปลี่ยนรูปสลิป' : 'อัปโหลดสลิป'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleSlipUpload(e.target.files?.[0])}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {activeRoomDraft.slip_image_url && (
+                  <div className="flex items-center gap-3 bg-white p-2 rounded-xl border border-emerald-200">
+                    <img
+                      src={activeRoomDraft.slip_image_url}
+                      alt="สลิปการโอนเงิน"
+                      className="w-16 h-16 object-cover rounded-lg border border-slate-200"
+                    />
+                    <div className="text-[11px] text-slate-600 flex-1">
+                      <div className="font-bold text-emerald-800">แนบหลักฐานสลิปโอนเงินแล้ว</div>
+                      <div>กดปุ่ม "ยืนยันชำระแล้ว" เพื่อบันทึกลงฐานข้อมูล</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateDraftField('slip_image_url', '')}
+                      className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-bold cursor-pointer"
+                    >
+                      ลบรูป
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingPayment}
+                    onClick={() => handleSavePaymentStatus('paid')}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer shadow-xs"
+                  >
+                    ✓ ยืนยันชำระแล้ว (฿{formatCurrency(activeRoomDraft.total_amount)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingPayment}
+                    onClick={() => handleSavePaymentStatus('unpaid')}
+                    className="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-extrabold cursor-pointer"
+                  >
+                    ตั้งเป็นรอชำระ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingPayment}
+                    onClick={() => handleSavePaymentStatus('overdue')}
+                    className="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 font-extrabold cursor-pointer"
+                  >
+                    แจ้งค้างชำระ
+                  </button>
+                </div>
+              </div>
+
+              {/* LINE OA TEMPLATE & TENANT CONTACT PANEL */}
+              <div className="rounded-2xl border-2 border-[#06C755]/40 bg-[#06C755]/5 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950 flex items-center gap-1.5 text-sm">
+                    <MessageCircle className="w-4 h-4 text-[#06C755]" />
+                    <span>LINE OA แจ้งบิล (Template &amp; Contact)</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2.5 py-0.5 rounded-full bg-white border border-emerald-200 text-slate-700 font-bold">
+                      LINE ID: <strong>{activeRoomDraft.tenant_line_id || 'ยังไม่ระบุ (ตั้งค่าได้ที่หน้าผู้เช่า)'}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={loadingLine}
+                      onClick={handleLoadLineTemplate}
+                      className="px-3 py-1.5 rounded-xl bg-[#06C755] hover:brightness-95 text-white font-extrabold cursor-pointer"
+                    >
+                      {loadingLine ? 'กำลังสร้าง...' : 'สร้างข้อความบิล LINE Template'}
+                    </button>
+                  </div>
+                </div>
+
+                {linePreview && (
+                  <div className="space-y-2">
+                    <textarea
+                      readOnly
+                      rows={8}
+                      value={linePreview.text_message}
+                      className="w-full rounded-xl border border-emerald-200 bg-white p-3 font-mono text-[11px] text-slate-800"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyLineText}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold cursor-pointer flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>คัดลอกข้อความบิล</span>
+                      </button>
+                      {linePreview.tenant_line_id && (
+                        <a
+                          href={`https://line.me/ti/p/~${encodeURIComponent(linePreview.tenant_line_id.replace(/^@/, ''))}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-xl bg-[#06C755] text-white font-extrabold flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>เปิดแชท LINE ผู้เช่า</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowFlexJson((v) => !v)}
+                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                      >
+                        {showFlexJson ? 'ซ่อน Flex JSON' : 'ดู LINE OA Flex JSON'}
+                      </button>
+                    </div>
+                    {showFlexJson && (
+                      <pre className="bg-slate-900 text-emerald-300 p-3 rounded-xl text-[10px] overflow-x-auto max-h-48">
+                        {JSON.stringify(linePreview.flex_message_template, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Modal Footer Buttons */}
@@ -1455,6 +1774,20 @@ export default function MonthlyRoomIconsView({
           </div>
         </div>
       )}
+
+      <QuickMeterWalkthroughModal
+        isOpen={walkthroughOpen}
+        onClose={() => setWalkthroughOpen(false)}
+        allRooms={allItems}
+        billingMonth={billingMonth}
+        billingYearBe={billingYearBe}
+        isPeriodLocked={Boolean(notebookData.period_lock?.is_locked)}
+        onSaved={async () => {
+          await fetchRoomsData();
+          if (onSyncSuccess) onSyncSuccess();
+        }}
+        showToast={showToast}
+      />
     </div>
   );
 }

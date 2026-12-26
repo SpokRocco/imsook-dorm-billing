@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  MapPin, Building2, Users, Plus, Edit3, Trash2, ArrowRightLeft, FileImage, Phone, X, Check, Search, History, DoorOpen, FileText, Wallet
+  MapPin, Building2, Users, Plus, Edit3, Trash2, ArrowRightLeft, FileImage, Phone, X, Check, Search, History, DoorOpen, FileText, Wallet,
+  RefreshCw, CheckCircle2, MessageCircle, CalendarCheck
 } from 'lucide-react';
 import { formatCurrency } from '../utils/bahtText.js';
+import DepositSettlementModal from './DepositSettlementModal.jsx';
 
 const COLOR_OPTIONS = [
   { id: 'amber', label: 'ทอง / อำพัน', dot: 'bg-amber-500' },
@@ -43,7 +45,87 @@ export default function RoomsZonesTenantsView({
   const [searchingHistory, setSearchingHistory] = useState(false);
   const [expandedHistoryKey, setExpandedHistoryKey] = useState(null);
 
+  // Deposit Ledger, Move-Out Settlement & Monthly Tenant Sync Logs
+  const [settlementTenant, setSettlementTenant] = useState(null);
+  const [depositLedger, setDepositLedger] = useState(null);
+  const [loadingLedger, setLoadingLedger] = useState(false);
+  const [syncPeriodLabel, setSyncPeriodLabel] = useState('มกราคม 2570');
+  const [syncingTenants, setSyncingTenants] = useState(false);
+  const [syncLogs, setSyncLogs] = useState([]);
+
   const findTenantObj = (id) => tenants.find((t) => t.id === id);
+
+  const fetchDepositLedger = useCallback(async () => {
+    setLoadingLedger(true);
+    try {
+      const res = await fetch('/api/deposits/ledger');
+      const data = await res.json();
+      if (res.ok) setDepositLedger(data);
+    } catch {
+      // silent
+    } finally {
+      setLoadingLedger(false);
+    }
+  }, []);
+
+  const fetchSyncLogs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/tenants/sync-logs');
+      const data = await res.json();
+      if (res.ok) setSyncLogs(data || []);
+    } catch {
+      // silent
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subTab === 'deposits') fetchDepositLedger();
+    if (subTab === 'tenants') fetchSyncLogs();
+  }, [subTab, fetchDepositLedger, fetchSyncLogs]);
+
+  const handleVerifyTenantMonthly = async (tenantObj) => {
+    try {
+      const res = await fetch(`/api/tenants/${tenantObj.id}/verify-monthly`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sync_period: syncPeriodLabel,
+          sync_date: new Date().toISOString().slice(0, 10)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'ยืนยันข้อมูลไม่สำเร็จ');
+      if (showToast) showToast(`ยืนยันซิงค์ข้อมูล "${tenantObj.name}" ประจำงวด ${syncPeriodLabel} พร้อมเก็บ Log แล้ว`);
+      if (onRefreshAll) await onRefreshAll();
+      fetchSyncLogs();
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    }
+  };
+
+  const handleSyncAllTenantsMonthly = async () => {
+    if (!window.confirm(`ยืนยันการซิงค์รายชื่อผู้เช่าปัจจุบันทั้งหมดประจำงวด "${syncPeriodLabel}" และบันทึก Snapshot Log File ใช่หรือไม่?`)) return;
+    setSyncingTenants(true);
+    try {
+      const res = await fetch('/api/tenants/sync-all-monthly', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sync_period: syncPeriodLabel,
+          sync_date: new Date().toISOString().slice(0, 10)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'ซิงค์ไม่สำเร็จ');
+      if (showToast) showToast(`ซิงค์ยืนยันผู้เช่าทั้งหมด ${data.synced_count} คน ประจำงวด ${syncPeriodLabel} และเก็บ Log File เรียบร้อย`);
+      if (onRefreshAll) await onRefreshAll();
+      fetchSyncLogs();
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    } finally {
+      setSyncingTenants(false);
+    }
+  };
 
   const fetchTenantHistoryByName = useCallback(async (q = '') => {
     setSearchingHistory(true);
@@ -215,6 +297,7 @@ export default function RoomsZonesTenantsView({
         room_id: '',
         room_number: '',
         phone: '',
+        line_id: '',
         id_card: '',
         home_address: '',
         emergency_contact: '',
@@ -330,6 +413,15 @@ export default function RoomsZonesTenantsView({
             >
               <Users className="w-3.5 h-3.5" />
               <span>ลูกค้า/ย้ายห้อง ({tenants.length})</span>
+            </button>
+            <button
+              onClick={() => setSubTab('deposits')}
+              className={`px-3 py-2 rounded-lg cursor-pointer flex items-center gap-1.5 ${
+                subTab === 'deposits' ? 'bg-amber-600 text-white shadow' : 'text-slate-600'
+              }`}
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              <span>บัญชีมัดจำ &amp; ย้ายออก</span>
             </button>
           </div>
 
@@ -553,6 +645,36 @@ export default function RoomsZonesTenantsView({
       {/* SUB-TAB 3: TENANTS & DOCS & TRANSFER TIMELINE */}
       {subTab === 'tenants' && (
         <div className="space-y-4">
+          {/* Monthly Tenant Sync & Verification Log Bar */}
+          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 rounded-3xl p-4 border-2 border-emerald-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
+                <CalendarCheck className="w-4 h-4 text-emerald-600" />
+                <span>ซิงค์ &amp; ยืนยันข้อมูลผู้เช่าประจำเดือน (เก็บ Log File + Snapshot ผู้เช่า)</span>
+              </div>
+              <div className="text-xs text-slate-600">
+                อัปเดตวันยืนยันล่าสุดของผู้เช่าทุกคน พร้อมบันทึกรายชื่อ เบอร์โทร LINE ID และยอดมัดจำลง Log File ย้อนหลัง ({syncLogs.length} รายการล่าสุด)
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <input
+                value={syncPeriodLabel}
+                onChange={(e) => setSyncPeriodLabel(e.target.value)}
+                className="border border-emerald-300 bg-white rounded-xl px-3 py-2 text-xs font-extrabold text-slate-800 w-36"
+                placeholder="เช่น มกราคม 2570"
+              />
+              <button
+                type="button"
+                disabled={syncingTenants}
+                onClick={handleSyncAllTenantsMonthly}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold shadow cursor-pointer flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingTenants ? 'animate-spin' : ''}`} />
+                <span>{syncingTenants ? 'กำลังซิงค์...' : 'ยืนยันผู้เช่าทั้งหมดประจำเดือน'}</span>
+              </button>
+            </div>
+          </div>
+
           {/* Dedicated Tenant Full-Name Search & Complete History Function */}
           <div className="bg-gradient-to-br from-indigo-50 via-sky-50 to-white rounded-3xl p-4 sm:p-5 border-2 border-indigo-200 shadow-xs space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -779,17 +901,37 @@ export default function RoomsZonesTenantsView({
                   </div>
                   <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-3">
                     {t.phone && <span className="inline-flex items-center gap-1"><Phone className="w-3 h-3" /> {t.phone}</span>}
+                    {t.line_id && <span className="inline-flex items-center gap-1 text-emerald-700 font-bold"><MessageCircle className="w-3 h-3" /> LINE: {t.line_id}</span>}
                     <span>มัดจำ: ฿{formatCurrency(t.deposit_amount)}</span>
                     <span>ยอดชำระสะสม: <strong className="text-emerald-700">฿{formatCurrency(t.total_paid || 0)}</strong></span>
                   </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    ยืนยันล่าสุด: <strong className="text-slate-600">{t.last_verified_period || '-'}</strong>
+                    {t.last_verified_at ? ` (${String(t.last_verified_at).slice(0, 10)})` : ''}
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                  <button
+                    onClick={() => handleVerifyTenantMonthly(t)}
+                    title="ยืนยันและเก็บ Log ประจำเดือนของคนนี้"
+                    className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold cursor-pointer flex items-center gap-1"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>ยืนยัน</span>
+                  </button>
                   <button
                     onClick={() => openTenantForm(t)}
                     className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
                   >
-                    แก้ไข/เอกสาร
+                    แก้ไข/LINE
+                  </button>
+                  <button
+                    onClick={() => setSettlementTenant(t)}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold cursor-pointer flex items-center gap-1"
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    <span>มัดจำ/ออก</span>
                   </button>
                   <button
                     onClick={() => setTransferModal({
@@ -849,6 +991,144 @@ export default function RoomsZonesTenantsView({
               )}
             </div>
           ))}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 4: DEPOSIT LEDGER & MOVE-OUT SETTLEMENT */}
+      {subTab === 'deposits' && (
+        <div className="space-y-4">
+          {/* Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="bg-gradient-to-br from-amber-500 to-orange-500 text-white rounded-3xl p-5 shadow-md">
+              <div className="text-xs font-bold text-amber-100">ยอดเงินมัดจำถือครองรวมทั้งหอ</div>
+              <div className="text-2xl sm:text-3xl font-black mt-1">
+                ฿{formatCurrency(depositLedger?.summary?.total_deposit_held || 0)}
+              </div>
+              <div className="text-xs text-amber-100 mt-1">
+                ผู้เช่าปัจจุบัน {depositLedger?.summary?.active_tenants_count || 0} คน
+              </div>
+            </div>
+            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs">
+              <div className="text-xs font-bold text-slate-500">รายการสรุปย้ายออกสะสม</div>
+              <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-1">
+                {depositLedger?.summary?.settlements_count || 0} รายการ
+              </div>
+              <div className="text-xs text-emerald-700 font-bold mt-1">
+                คืนมัดจำรวม ฿{formatCurrency(depositLedger?.summary?.total_refunded || 0)}
+              </div>
+            </div>
+            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs">
+              <div className="text-xs font-bold text-slate-500">ยอดหักค่าใช้จ่ายจากมัดจำรวม</div>
+              <div className="text-2xl sm:text-3xl font-black text-rose-600 mt-1">
+                ฿{formatCurrency(depositLedger?.summary?.total_deducted || 0)}
+              </div>
+              <div className="text-xs text-slate-500 mt-1">
+                บันทึกลงล็อกประวัติมัดจำทุกครั้ง
+              </div>
+            </div>
+          </div>
+
+          {/* Active Tenants Deposit Table */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-amber-600" />
+                <span>บัญชีเงินมัดจำผู้เช่าปัจจุบัน (คลิกคำนวณย้ายออก &amp; คืน/หักมัดจำ)</span>
+              </h3>
+              <button
+                type="button"
+                onClick={fetchDepositLedger}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                {loadingLedger ? 'กำลังโหลด...' : 'รีเฟรช'}
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-900 text-white">
+                    <th className="p-3">ห้อง/บ้าน</th>
+                    <th className="p-3">ชื่อ-นามสกุลผู้เช่า</th>
+                    <th className="p-3">เบอร์โทร / LINE</th>
+                    <th className="p-3 text-right">เงินมัดจำถือครอง</th>
+                    <th className="p-3 text-center">ดำเนินการ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {(depositLedger?.active_tenants || []).map((at) => (
+                    <tr key={at.id} className="hover:bg-amber-50/40">
+                      <td className="p-3 font-extrabold text-slate-900">{at.room_number}</td>
+                      <td className="p-3 font-bold text-slate-800">{at.name}</td>
+                      <td className="p-3 text-slate-600">
+                        {at.phone || '-'}
+                        {at.line_id ? ` • LINE: ${at.line_id}` : ''}
+                      </td>
+                      <td className="p-3 text-right font-black text-amber-700">
+                        ฿{formatCurrency(at.deposit_amount || 0)}
+                      </td>
+                      <td className="p-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setSettlementTenant(at)}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                        >
+                          คำนวณย้ายออก / คืนมัดจำ
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Settlement & Deposit Logs History */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-2.5">
+              <div className="text-sm font-extrabold text-slate-900">ประวัติสรุปย้ายออก (Move-Out Settlements)</div>
+              {(depositLedger?.settlements || []).length === 0 ? (
+                <div className="text-xs text-slate-400 py-4 text-center">ยังไม่มีรายการสรุปย้ายออก</div>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto">
+                  {(depositLedger?.settlements || []).map((st) => (
+                    <div key={st.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+                      <div className="flex items-center justify-between font-extrabold text-slate-900">
+                        <span>ห้อง {st.room_number} — {st.tenant_name}</span>
+                        <span className={st.net_refund_amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                          {st.net_refund_amount >= 0
+                            ? `คืนมัดจำ ฿${formatCurrency(st.net_refund_amount)}`
+                            : `เก็บเพิ่ม ฿${formatCurrency(Math.abs(st.net_refund_amount))}`}
+                        </span>
+                      </div>
+                      <div className="text-slate-600">
+                        มัดจำ ฿{formatCurrency(st.deposit_held)} − หักรวม ฿{formatCurrency(st.total_charges)} • วันที่ {st.settlement_date}
+                      </div>
+                      {st.deduction_notes && <div className="text-[11px] text-slate-500">หมายเหตุ: {st.deduction_notes}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 space-y-2.5">
+              <div className="text-sm font-extrabold text-slate-900">ล็อกประวัติเงินมัดจำทั้งหมด ({(depositLedger?.deposit_logs || []).length})</div>
+              <div className="space-y-1.5 max-h-72 overflow-y-auto text-xs">
+                {(depositLedger?.deposit_logs || []).slice(0, 50).map((dl) => (
+                  <div key={dl.id} className="rounded-xl border border-amber-100 bg-amber-50/40 px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">
+                        {dl.is_starred ? '⭐ ' : ''}{dl.tenant_name} (ห้อง {dl.room_number})
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">{dl.notes}</div>
+                    </div>
+                    <span className={`font-black shrink-0 ${dl.event_type === 'deduction' ? 'text-rose-600' : 'text-amber-700'}`}>
+                      ฿{formatCurrency(dl.deposit_amount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1080,8 +1360,16 @@ export default function RoomsZonesTenantsView({
                 <input value={tenantModal.phone || ''} onChange={(e) => setTenantModal({ ...tenantModal, phone: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
               </div>
               <div>
+                <label className="font-bold text-emerald-800 block mb-1">LINE ID ผู้เช่า (สำหรับเชื่อมต่อ LINE OA / ส่งบิล)</label>
+                <input value={tenantModal.line_id || ''} onChange={(e) => setTenantModal({ ...tenantModal, line_id: e.target.value })} placeholder="เช่น @lineid หรือ id ของผู้เช่า..." className="w-full border border-emerald-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
                 <label className="font-bold text-slate-700 block mb-1">เงินมัดจำ (บาท)</label>
                 <input type="number" value={tenantModal.deposit_amount ?? 2500} onChange={(e) => setTenantModal({ ...tenantModal, deposit_amount: Number(e.target.value) })} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">งวดเดือนที่ยืนยันข้อมูล</label>
+                <input value={tenantModal.last_verified_period || syncPeriodLabel} onChange={(e) => setTenantModal({ ...tenantModal, last_verified_period: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
               </div>
               <div>
                 <label className="font-bold text-slate-700 block mb-1">อัปโหลดสำเนาบัตรประชาชน (ไม่บังคับ)</label>
@@ -1167,6 +1455,17 @@ export default function RoomsZonesTenantsView({
           </div>
         </div>
       )}
+
+      {/* MOVE-OUT SETTLEMENT & DEPOSIT REFUND MODAL */}
+      <DepositSettlementModal
+        tenant={settlementTenant}
+        onClose={() => setSettlementTenant(null)}
+        onSuccess={async () => {
+          if (onRefreshAll) await onRefreshAll();
+          fetchDepositLedger();
+        }}
+        showToast={showToast}
+      />
     </div>
   );
 }
