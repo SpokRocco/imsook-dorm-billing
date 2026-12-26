@@ -1,11 +1,14 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   MessageCircle, CheckSquare, Square, Send, RefreshCw, Copy, ExternalLink,
-  Search, CheckCircle2, Clock, AlertCircle, Save, Eye, X
+  Search, CheckCircle2, Clock, AlertCircle, Save, Eye, X, FileImage, FileText, Download
 } from 'lucide-react';
+import ReceiptHalfA4 from './ReceiptHalfA4.jsx';
 import { formatCurrency } from '../utils/bahtText.js';
+import { renderHalfA4ElementToJpegAndPdf } from '../utils/pdfGenerator.js';
 
 export default function LineOaBatchSenderPanel({
+  settings,
   zones = [],
   billingMonth,
   billingYearBe,
@@ -13,6 +16,7 @@ export default function LineOaBatchSenderPanel({
 }) {
   const [loading, setLoading] = useState(false);
   const [dispatching, setDispatching] = useState(false);
+  const [dispatchProgress, setDispatchProgress] = useState('');
   const [data, setData] = useState({
     line_oa_configured: false,
     summary: { total_rooms: 0, recorded_count: 0, with_line_count: 0, sent_count: 0, prepared_count: 0 },
@@ -24,11 +28,16 @@ export default function LineOaBatchSenderPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRooms, setSelectedRooms] = useState([]);
   const [sendMode, setSendMode] = useState('flex'); // 'flex' | 'text'
+  const [attachHalfA4Jpeg, setAttachHalfA4Jpeg] = useState(true);
+  const [attachHalfA4Pdf, setAttachHalfA4Pdf] = useState(true);
   const [customFooter, setCustomFooter] = useState('โอนแล้วกรุณาส่งสลิปกลับมาในแชทนี้ได้เลยครับ');
 
   // Inline LINE ID editor state: { [tenantId]: { line_id, line_user_id } }
   const [editingLine, setEditingLine] = useState({});
   const [savingLineId, setSavingLineId] = useState('');
+
+  // Off-screen single-room Half-A4 receipt capture refs
+  const receiptRefs = useRef({});
 
   // Batch results & preview modal
   const [batchResult, setBatchResult] = useState(null);
@@ -77,6 +86,11 @@ export default function LineOaBatchSenderPanel({
       return true;
     });
   }, [data.items, zoneFilter, searchQuery]);
+
+  const selectedRoomObjects = useMemo(() => {
+    const set = new Set(selectedRooms);
+    return (data.items || []).filter((i) => set.has(i.room_number));
+  }, [data.items, selectedRooms]);
 
   const toggleRoom = (roomNumber) => {
     setSelectedRooms((prev) =>
@@ -133,7 +147,53 @@ export default function LineOaBatchSenderPanel({
       return;
     }
     setDispatching(true);
+    setDispatchProgress('');
     try {
+      const receiptAssets = {};
+
+      // Step 1: Render Half-A4 Receipt JPEG + Single-Room PDF for each selected room and upload to Supabase Storage
+      if (attachHalfA4Jpeg || attachHalfA4Pdf) {
+        await new Promise((r) => setTimeout(r, 120));
+        for (let idx = 0; idx < selectedRoomObjects.length; idx++) {
+          const rmObj = selectedRoomObjects[idx];
+          const el = receiptRefs.current[rmObj.room_number];
+          if (!el) continue;
+
+          setDispatchProgress(
+            `กำลังสร้างและอัปโหลดใบเสร็จครึ่ง A4 ห้อง ${rmObj.room_number} (${idx + 1}/${selectedRoomObjects.length})...`
+          );
+
+          const { jpegBase64, pdfBase64 } = await renderHalfA4ElementToJpegAndPdf({
+            element: el,
+            includeJpeg: attachHalfA4Jpeg,
+            includePdf: attachHalfA4Pdf,
+            jpegQuality: 0.90
+          });
+
+          const upRes = await fetch('/api/line/upload-receipt-assets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              room_number: rmObj.room_number,
+              billing_month: billingMonth,
+              billing_year_be: billingYearBe,
+              jpeg_base64: jpegBase64,
+              pdf_base64: pdfBase64
+            })
+          });
+          const upJson = await upRes.json();
+          if (!upRes.ok) {
+            throw new Error(`ห้อง ${rmObj.room_number}: ${upJson.error || 'อัปโหลดใบเสร็จไม่สำเร็จ'}`);
+          }
+          receiptAssets[rmObj.room_number] = {
+            receipt_image_url: upJson.receipt_image_url || '',
+            receipt_pdf_url: upJson.receipt_pdf_url || ''
+          };
+        }
+      }
+
+      // Step 2: Dispatch LINE OA batch (sends Message #1 Text/Flex + Message #2 Half-A4 JPEG image + PDF link)
+      setDispatchProgress('กำลังส่งข้อมูลแจ้งบิลและบันทึกลงฐานข้อมูล LINE OA...');
       const res = await fetch('/api/line/dispatch-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -142,7 +202,8 @@ export default function LineOaBatchSenderPanel({
           billing_year_be: billingYearBe,
           room_numbers: selectedRooms,
           send_mode: sendMode,
-          custom_footer: customFooter
+          custom_footer: customFooter,
+          receipt_assets: receiptAssets
         })
       });
       const out = await res.json();
@@ -151,8 +212,8 @@ export default function LineOaBatchSenderPanel({
       if (showToast) {
         showToast(
           out.sent_count > 0
-            ? `ส่งบิลผ่าน LINE OA API สำเร็จ ${out.sent_count} ห้อง (Template พร้อมแชร์ ${out.template_ready_count} ห้อง)`
-            : `เตรียมข้อความแจ้งบิล LINE OA ครบ ${out.total_selected} ห้อง และบันทึกลง Log เรียบร้อย!`
+            ? `ส่งบิลพร้อมรูปใบเสร็จครึ่ง A4 ผ่าน LINE API สำเร็จ ${out.sent_count} ห้อง (Template ${out.template_ready_count} ห้อง)`
+            : `สร้างใบเสร็จครึ่ง A4 (JPEG+PDF) และข้อความแจ้งบิล LINE OA ครบ ${out.total_selected} ห้องแล้ว!`
         );
       }
       await fetchLineRooms();
@@ -160,6 +221,7 @@ export default function LineOaBatchSenderPanel({
       if (showToast) showToast(err.message, 'error');
     } finally {
       setDispatching(false);
+      setDispatchProgress('');
     }
   };
 
@@ -181,18 +243,18 @@ export default function LineOaBatchSenderPanel({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
                 <MessageCircle className="w-5 h-5 text-[#06C755]" />
-                <span>ส่งแจ้งบิลผ่าน LINE OA (เลือกทั้งหมด หรือ ติ๊กเลือกเฉพาะห้อง)</span>
+                <span>ส่งแจ้งบิลผ่าน LINE OA + แนบใบเสร็จครึ่ง A4 เฉพาะห้อง (JPEG &amp; PDF)</span>
               </h3>
               <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
                 data.line_oa_configured
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : 'bg-amber-100 text-amber-900 border border-amber-300'
               }`}>
-                {data.line_oa_configured ? '✓ เชื่อม LINE Messaging API แล้ว' : 'โหมด Template & Share (รองรับต่อ LINE OA API)'}
+                {data.line_oa_configured ? '✓ เชื่อม LINE Messaging API แล้ว' : 'โหมด Template & Storage URL (พร้อมส่งต่อ LINE API)'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              ดึงข้อมูลบิลและรายชื่อผู้เช่างวด <strong>{billingMonth} {billingYearBe}</strong> จากฐานข้อมูล <code>dorm_imsook</code> — หากเพิ่ม <code>LINE_CHANNEL_ACCESS_TOKEN</code> และกรอก <code>LINE User ID (U...)</code> ระบบจะ Push ส่งอัตโนมัติทันที
+              ส่งคู่กัน <strong>2 รายการ/ห้อง</strong>: (1) ข้อความ/การ์ดแจ้งบิลพร้อมลิงก์ PDF เฉพาะห้อง และ (2) <strong>รูปใบเสร็จรับเงินครึ่ง A4 แบบ JPEG</strong> (แสดงเป็นภาพคมชัดพร้อม QR โอนเงินในแชท LINE ทันที — เสถียรที่สุดตามมาตรฐาน LINE Messaging API)
             </p>
           </div>
 
@@ -200,7 +262,7 @@ export default function LineOaBatchSenderPanel({
             <button
               type="button"
               onClick={fetchLineRooms}
-              disabled={loading}
+              disabled={loading || dispatching}
               className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer flex items-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -215,8 +277,8 @@ export default function LineOaBatchSenderPanel({
               <Send className="w-4 h-4" />
               <span>
                 {dispatching
-                  ? 'กำลังส่งรายการ LINE OA...'
-                  : `ส่งบิล LINE OA (${selectedRooms.length} ห้องที่เลือก)`}
+                  ? dispatchProgress || 'กำลังสร้างใบเสร็จและส่ง LINE OA...'
+                  : `ส่งบิล + ใบเสร็จครึ่ง A4 (${selectedRooms.length} ห้อง)`}
               </span>
             </button>
           </div>
@@ -241,42 +303,70 @@ export default function LineOaBatchSenderPanel({
             <div className="text-lg font-black text-teal-800 mt-0.5">{data.summary?.sent_count || 0} ห้อง</div>
           </div>
           <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3">
-            <div className="text-amber-800 font-bold">สร้าง Template เดือนนี้</div>
+            <div className="text-amber-800 font-bold">ออกบิล LINE เดือนนี้</div>
             <div className="text-lg font-black text-amber-900 mt-0.5">{data.summary?.prepared_count || 0} ห้อง</div>
           </div>
         </div>
 
-        {/* Dispatch Options + Quick Selection Toolbar */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-slate-100 text-xs">
-          <div className="lg:col-span-4 flex flex-wrap items-center gap-2">
-            <span className="font-extrabold text-slate-700">รูปแบบส่ง:</span>
-            <button
-              type="button"
-              onClick={() => setSendMode('flex')}
-              className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer ${
-                sendMode === 'flex' ? 'bg-[#06C755] text-white' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              Flex การ์ดบิล
-            </button>
-            <button
-              type="button"
-              onClick={() => setSendMode('text')}
-              className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer ${
-                sendMode === 'text' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              ข้อความ Text
-            </button>
+        {/* Attachment Format Controls (JPEG + PDF Half-A4) & Message Options */}
+        <div className="rounded-2xl bg-emerald-50/60 border border-emerald-200 p-3.5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-extrabold text-emerald-950">ไฟล์แนบใบเสร็จครึ่ง A4 เฉพาะห้อง:</span>
+              <label className="inline-flex items-center gap-1.5 font-extrabold text-emerald-900 cursor-pointer bg-white px-3 py-1.5 rounded-xl border border-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={attachHalfA4Jpeg}
+                  onChange={(e) => setAttachHalfA4Jpeg(e.target.checked)}
+                  className="w-4 h-4 accent-[#06C755]"
+                />
+                <FileImage className="w-3.5 h-3.5 text-[#06C755]" />
+                <span>แนบรูปใบเสร็จครึ่ง A4 (JPEG • แนะนำ/เสถียรสุดบน LINE)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 font-extrabold text-sky-900 cursor-pointer bg-white px-3 py-1.5 rounded-xl border border-sky-300">
+                <input
+                  type="checkbox"
+                  checked={attachHalfA4Pdf}
+                  onChange={(e) => setAttachHalfA4Pdf(e.target.checked)}
+                  className="w-4 h-4 accent-sky-600"
+                />
+                <FileText className="w-3.5 h-3.5 text-sky-600" />
+                <span>แนบไฟล์ PDF ครึ่ง A4 เฉพาะห้อง (ลิงก์ดาวน์โหลด)</span>
+              </label>
+            </div>
           </div>
-          <div className="lg:col-span-8 flex items-center gap-2">
-            <span className="font-bold text-slate-600 shrink-0">ข้อความท้ายบิล:</span>
-            <input
-              value={customFooter}
-              onChange={(e) => setCustomFooter(e.target.value)}
-              className="flex-1 border border-slate-300 rounded-xl px-3 py-1.5 bg-white font-semibold"
-              placeholder="เช่น กรุณาชำระภายในวันที่ 5 ของเดือน..."
-            />
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-emerald-200/70">
+            <div className="lg:col-span-4 flex flex-wrap items-center gap-2">
+              <span className="font-extrabold text-slate-700">รูปแบบข้อความ:</span>
+              <button
+                type="button"
+                onClick={() => setSendMode('flex')}
+                className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer ${
+                  sendMode === 'flex' ? 'bg-[#06C755] text-white' : 'bg-white border border-slate-300 text-slate-700'
+                }`}
+              >
+                Flex การ์ด + รูป JPEG
+              </button>
+              <button
+                type="button"
+                onClick={() => setSendMode('text')}
+                className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer ${
+                  sendMode === 'text' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-700'
+                }`}
+              >
+                Text + รูป JPEG
+              </button>
+            </div>
+            <div className="lg:col-span-8 flex items-center gap-2">
+              <span className="font-bold text-slate-600 shrink-0">ข้อความท้ายบิล:</span>
+              <input
+                value={customFooter}
+                onChange={(e) => setCustomFooter(e.target.value)}
+                className="flex-1 border border-slate-300 rounded-xl px-3 py-1.5 bg-white font-semibold"
+                placeholder="เช่น กรุณาชำระภายในวันที่ 5 ของเดือน..."
+              />
+            </div>
           </div>
         </div>
 
@@ -335,7 +425,7 @@ export default function LineOaBatchSenderPanel({
                 <th className="p-3">ผู้เช่า &amp; เบอร์โทร</th>
                 <th className="p-3">LINE ID / LINE User ID (แก้ไขได้ทันที)</th>
                 <th className="p-3 text-right">ยอดบิล ({billingMonth})</th>
-                <th className="p-3 text-center">สถานะ LINE เดือนนี้</th>
+                <th className="p-3 text-center">สถานะ LINE &amp; ไฟล์แนบ</th>
                 <th className="p-3 text-center">ตัวอย่าง / แชร์</th>
               </tr>
             </thead>
@@ -440,30 +530,54 @@ export default function LineOaBatchSenderPanel({
                     </td>
                     <td className="p-3 text-center">
                       {it.last_dispatch ? (
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                          it.last_dispatch.status === 'sent'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : it.last_dispatch.status === 'failed'
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-sky-100 text-sky-800'
-                        }`}>
-                          {it.last_dispatch.status === 'sent' ? (
-                            <>
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>ส่ง API แล้ว</span>
-                            </>
-                          ) : it.last_dispatch.status === 'failed' ? (
-                            <>
-                              <AlertCircle className="w-3 h-3" />
-                              <span>ส่งไม่สำเร็จ</span>
-                            </>
-                          ) : (
-                            <>
-                              <Clock className="w-3 h-3" />
-                              <span>สร้าง Template แล้ว</span>
-                            </>
-                          )}
-                        </span>
+                        <div className="flex flex-col items-center gap-1">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            it.last_dispatch.status === 'sent'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : it.last_dispatch.status === 'failed'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-sky-100 text-sky-800'
+                          }`}>
+                            {it.last_dispatch.status === 'sent' ? (
+                              <>
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>ส่ง API แล้ว</span>
+                              </>
+                            ) : it.last_dispatch.status === 'failed' ? (
+                              <>
+                                <AlertCircle className="w-3 h-3" />
+                                <span>ส่งไม่สำเร็จ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Clock className="w-3 h-3" />
+                                <span>สร้างใบเสร็จแล้ว</span>
+                              </>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {it.last_dispatch.receipt_image_url && (
+                              <a
+                                href={it.last_dispatch.receipt_image_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[10px] font-bold text-emerald-700 underline"
+                              >
+                                JPEG
+                              </a>
+                            )}
+                            {it.last_dispatch.receipt_pdf_url && (
+                              <a
+                                href={it.last_dispatch.receipt_pdf_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[10px] font-bold text-sky-700 underline"
+                              >
+                                PDF
+                              </a>
+                            )}
+                          </div>
+                        </div>
                       ) : (
                         <span className="text-[11px] text-slate-400 font-semibold">ยังไม่ส่ง</span>
                       )}
@@ -475,7 +589,7 @@ export default function LineOaBatchSenderPanel({
                         className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer inline-flex items-center gap-1"
                       >
                         <Eye className="w-3 h-3" />
-                        <span>ดูบิล</span>
+                        <span>ดูใบเสร็จ</span>
                       </button>
                       <a
                         href={it.share_url}
@@ -495,12 +609,12 @@ export default function LineOaBatchSenderPanel({
         </div>
       </div>
 
-      {/* Batch Dispatch Results Drawer */}
+      {/* Batch Dispatch Results Drawer (Shows uploaded Half-A4 JPEG thumbnail + PDF link + LINE share!) */}
       {batchResult && (
         <div className="bg-emerald-50/70 rounded-3xl p-4 sm:p-5 border-2 border-[#06C755]/50 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-extrabold text-emerald-950">
-              ผลลัพธ์การส่งบิล LINE OA ({batchResult.total_selected} ห้อง) — ส่ง API: {batchResult.sent_count} • Template พร้อมแชร์: {batchResult.template_ready_count} • ล้มเหลว: {batchResult.failed_count}
+              ผลลัพธ์การสร้างใบเสร็จครึ่ง A4 &amp; ส่ง LINE OA ({batchResult.total_selected} ห้อง) — ส่ง API: {batchResult.sent_count} • พร้อมแชร์: {batchResult.template_ready_count} • ล้มเหลว: {batchResult.failed_count}
             </h4>
             <button
               type="button"
@@ -510,14 +624,47 @@ export default function LineOaBatchSenderPanel({
               ปิดรายงานผล
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {(batchResult.results || []).map((r) => (
-              <div key={`${r.room_number}-${r.sent_at}`} className="bg-white rounded-2xl p-3 border border-emerald-200 text-xs space-y-2">
+              <div key={`${r.room_number}-${r.sent_at}`} className="bg-white rounded-2xl p-3 border border-emerald-200 text-xs space-y-2.5 shadow-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-extrabold text-slate-900">ห้อง {r.room_number} — {r.tenant_name}</span>
                   <span className="font-black text-emerald-700">฿{formatCurrency(r.total_amount)}</span>
                 </div>
+
+                {r.receipt_image_url && (
+                  <a href={r.receipt_image_url} target="_blank" rel="noopener noreferrer" className="block rounded-xl overflow-hidden border border-slate-200 hover:opacity-95">
+                    <img
+                      src={r.receipt_image_url}
+                      alt={`ใบเสร็จครึ่ง A4 ห้อง ${r.room_number}`}
+                      className="w-full h-36 object-contain bg-white"
+                    />
+                  </a>
+                )}
+
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {r.receipt_image_url && (
+                    <a
+                      href={r.receipt_image_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-extrabold inline-flex items-center gap-1"
+                    >
+                      <FileImage className="w-3 h-3" />
+                      <span>รูป JPEG</span>
+                    </a>
+                  )}
+                  {r.receipt_pdf_url && (
+                    <a
+                      href={r.receipt_pdf_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 font-extrabold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>PDF ห้องนี้</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => copyText(r.message_preview, r.room_number)}
@@ -533,19 +680,8 @@ export default function LineOaBatchSenderPanel({
                     className="px-2.5 py-1 rounded-lg bg-[#06C755] text-white font-extrabold inline-flex items-center gap-1"
                   >
                     <Send className="w-3 h-3" />
-                    <span>แชร์เข้า LINE</span>
+                    <span>แชร์ LINE</span>
                   </a>
-                  {r.direct_chat_url && (
-                    <a
-                      href={r.direct_chat_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-bold inline-flex items-center gap-1"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>เปิดแชท</span>
-                    </a>
-                  )}
                 </div>
               </div>
             ))}
@@ -553,24 +689,35 @@ export default function LineOaBatchSenderPanel({
         </div>
       )}
 
-      {/* Preview Single Room LINE Message Modal */}
+      {/* Preview Single Room Half-A4 Receipt + LINE Message Modal */}
       {previewRoom && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3 sm:p-4"
           onClick={() => setPreviewRoom(null)}
         >
-          <div className="bg-white rounded-3xl p-5 max-w-lg w-full space-y-3 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="bg-white rounded-3xl p-5 max-w-4xl w-full max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
-              <h4 className="font-extrabold text-slate-900 text-sm">
-                ตัวอย่างข้อความบิล LINE OA — ห้อง {previewRoom.room_number} ({previewRoom.tenant_name})
+              <h4 className="font-extrabold text-slate-900 text-sm sm:text-base">
+                ตัวอย่างใบเสร็จครึ่ง A4 &amp; ข้อความ LINE OA — ห้อง {previewRoom.room_number} ({previewRoom.tenant_name})
               </h4>
               <button onClick={() => setPreviewRoom(null)} className="p-1.5 rounded-lg bg-slate-100 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Live Half-A4 Receipt Preview (exact image that will be sent as JPEG + PDF) */}
+            <div className="overflow-x-auto bg-slate-100 p-3 rounded-2xl border border-slate-200">
+              <div style={{ width: '210mm', height: '148.5mm', margin: '0 auto', backgroundColor: '#ffffff', boxShadow: '0 4px 16px rgba(0,0,0,0.12)' }}>
+                <ReceiptHalfA4 doc={previewRoom} settings={settings} editable={false} />
+              </div>
+            </div>
+
             <textarea
               readOnly
-              rows={11}
+              rows={8}
               value={previewRoom.text_message}
               className="w-full rounded-2xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-800"
             />
@@ -596,6 +743,32 @@ export default function LineOaBatchSenderPanel({
           </div>
         </div>
       )}
+
+      {/* Off-Screen Single-Room Half-A4 Receipt Staging Container (for clean JPEG + PDF rendering per selected room) */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          left: '-99999px',
+          top: '0',
+          pointerEvents: 'none',
+          opacity: 1,
+          zIndex: -1
+        }}
+      >
+        {selectedRoomObjects.map((rmObj) => (
+          <div
+            key={`stage-${rmObj.room_number}`}
+            ref={(el) => {
+              if (el) receiptRefs.current[rmObj.room_number] = el;
+              else delete receiptRefs.current[rmObj.room_number];
+            }}
+            style={{ width: '210mm', height: '148.5mm', backgroundColor: '#ffffff', overflow: 'hidden' }}
+          >
+            <ReceiptHalfA4 doc={rmObj} settings={settings} editable={false} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

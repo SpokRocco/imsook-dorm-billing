@@ -793,6 +793,7 @@ export default function MonthlyReportAndPdfView({
       {/* ================= SUB-MODE C: LINE OA BATCH BILLING SENDER ================= */}
       {subMode === 'line_oa' && (
         <LineOaBatchSenderPanel
+          settings={settings}
           zones={zones}
           billingMonth={billingMonth}
           billingYearBe={billingYearBe}
