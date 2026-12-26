@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  FileSpreadsheet, FileDown, Printer, Eye, EyeOff, Sliders, CheckSquare, Square, FileText, Sparkles, Wifi
+  FileSpreadsheet, FileDown, Printer, Eye, EyeOff, Sliders, CheckSquare, Square, FileText, Sparkles, Wifi, MessageCircle
 } from 'lucide-react';
 import ReceiptHalfA4 from './ReceiptHalfA4.jsx';
 import WifiPrintModal from './WifiPrintModal.jsx';
+import LineOaBatchSenderPanel from './LineOaBatchSenderPanel.jsx';
 import { THAI_MONTHS, formatNumber, formatCurrency } from '../utils/bahtText.js';
 import { exportA4ElementsToPdf } from '../utils/pdfGenerator.js';
 
@@ -298,6 +299,15 @@ export default function MonthlyReportAndPdfView({
               >
                 <FileText className="w-4 h-4" />
                 <span>PDF บิลครึ่ง A4 (2 ห้อง/แผ่น)</span>
+              </button>
+              <button
+                onClick={() => setSubMode('line_oa')}
+                className={`px-3.5 py-2 rounded-lg cursor-pointer flex items-center gap-1.5 transition ${
+                  subMode === 'line_oa' ? 'bg-[#06C755] text-white shadow' : 'text-slate-600'
+                }`}
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>ส่งบิล LINE OA</span>
               </button>
             </div>
           </div>
@@ -778,6 +788,16 @@ export default function MonthlyReportAndPdfView({
             ))}
           </div>
         </div>
+      )}
+
+      {/* ================= SUB-MODE C: LINE OA BATCH BILLING SENDER ================= */}
+      {subMode === 'line_oa' && (
+        <LineOaBatchSenderPanel
+          zones={zones}
+          billingMonth={billingMonth}
+          billingYearBe={billingYearBe}
+          showToast={showToast}
+        />
       )}
 
       <WifiPrintModal

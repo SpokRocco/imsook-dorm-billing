@@ -932,6 +932,7 @@ app.post('/api/tenants', async (req, res) => {
       name: b.name,
       phone: b.phone || '',
       line_id: b.line_id || '',
+      line_user_id: b.line_user_id || '',
       id_card: b.id_card || '',
       id_card_image_url: b.id_card_image_url || null,
       house_reg_image_url: b.house_reg_image_url || null,
@@ -1016,6 +1017,7 @@ app.put('/api/tenants/:id', async (req, res) => {
       name: b.name,
       phone: b.phone,
       line_id: b.line_id ?? beforeTenant?.line_id ?? '',
+      line_user_id: b.line_user_id ?? beforeTenant?.line_user_id ?? '',
       id_card: b.id_card,
       id_card_image_url: b.id_card_image_url ?? null,
       house_reg_image_url: b.house_reg_image_url ?? null,
@@ -2314,6 +2316,331 @@ app.patch('/api/meter-notes/:roomNumber/payment', async (req, res) => {
   res.json({ success: true, room_number: roomNumber, billing_month: billingMonth, billing_year_be: billingYearBe, ...patch });
 });
 
+// Helper: Build LINE OA Text + Flex Message Payload for a room
+function buildLineBillPayload({ settings, room, tenant, note, billingMonth, billingYearBe, customFooter = '' }) {
+  const dormName = settings?.dorm_name || 'หอพักอิ่มสุข';
+  const tenantName = note?.tenant_name || tenant?.name || '-';
+  const roomRate = Number(note?.room_rate ?? room?.monthly_rate ?? 0);
+  const waterTotal = Number(note?.water_total ?? 0);
+  const elecTotal = Number(note?.electric_total ?? 0);
+  const otherAmt = Number(note?.other_amount ?? 0);
+  const depDeduct = Number(note?.deposit_deduction ?? 0);
+  const totalAmt = Number(note?.total_amount ?? (roomRate + waterTotal + elecTotal + otherAmt - depDeduct));
+  const waterDetail = (note?.water_calc_type || room?.water_calc_type) === 'meter'
+    ? `มิเตอร์ ${note?.water_prev || room?.latest_water_meter || '-'} → ${note?.water_curr || '-'} (${note?.water_units || 0} หน่วย)`
+    : 'เหมาจ่าย';
+  const elecDetail = `มิเตอร์ ${note?.electric_prev || room?.latest_electric_meter || '-'} → ${note?.electric_curr || '-'} (${note?.electric_units || 0} หน่วย)`;
+
+  const textLines = [
+    `🏠 แจ้งค่าเช่าประจำเดือน ${billingMonth} ${billingYearBe}`,
+    `📍 ${dormName} — ห้อง ${room?.room_number || note?.room_number} (${room?.zone || note?.zone || ''})`,
+    `👤 ผู้เช่า: ${tenantName}`,
+    `──────────────────`,
+    `• ค่าห้อง: ${roomRate.toLocaleString()} บาท`,
+    `• ค่าน้ำ (${waterDetail}): ${waterTotal.toLocaleString()} บาท`,
+    `• ค่าไฟ (${elecDetail}): ${elecTotal.toLocaleString()} บาท`,
+    ...(otherAmt !== 0 ? [`• ${note?.other_description || 'รายการอื่นๆ'}: ${otherAmt.toLocaleString()} บาท`] : []),
+    ...(depDeduct > 0 ? [`• หักค่ามัดจำ: -${depDeduct.toLocaleString()} บาท`] : []),
+    `──────────────────`,
+    `💰 รวมยอดชำระทั้งสิ้น: ${totalAmt.toLocaleString()} บาท`,
+    `(${toThaiBahtText(totalAmt)})`,
+    ``,
+    `🏦 โอนเข้าบัญชี: ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'}`,
+    `ชื่อบัญชี: ${settings?.account_holder || 'นาง เอมอร ไทยนอ'}`,
+    customFooter ? `📌 ${customFooter}` : `🙏 โอนแล้วกรุณาส่งสลิปกลับมาในแชทนี้ได้เลยครับ`
+  ];
+  const textMessage = textLines.join('\n');
+
+  const flexTemplate = {
+    type: 'bubble',
+    header: {
+      type: 'box',
+      layout: 'vertical',
+      backgroundColor: '#0066EE',
+      contents: [
+        { type: 'text', text: `${dormName} • แจ้งบิลรายเดือน`, color: '#FFFFFF', weight: 'bold', size: 'sm' },
+        { type: 'text', text: `ห้อง ${room?.room_number || note?.room_number} • ${billingMonth} ${billingYearBe}`, color: '#DBEAFE', size: 'xs', margin: 'xs' }
+      ]
+    },
+    body: {
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'sm',
+      contents: [
+        { type: 'text', text: `ผู้เช่า: ${tenantName}`, weight: 'bold', size: 'md', wrap: true },
+        { type: 'separator' },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ค่าห้องพัก', size: 'sm', color: '#555555' }, { type: 'text', text: `฿${roomRate.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าน้ำ (${waterDetail})`, size: 'sm', color: '#555555', flex: 2, wrap: true }, { type: 'text', text: `฿${waterTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าไฟ (${elecDetail})`, size: 'sm', color: '#555555', flex: 2, wrap: true }, { type: 'text', text: `฿${elecTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
+        { type: 'separator' },
+        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ยอดรวมสุทธิ', weight: 'bold', size: 'md' }, { type: 'text', text: `฿${totalAmt.toLocaleString()}`, weight: 'bold', size: 'lg', color: '#059669', align: 'end' }] },
+        { type: 'text', text: `โอนบัญชี ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'} (${settings?.account_holder || 'นาง เอมอร ไทยนอ'})`, size: 'xs', color: '#64748B', wrap: true, margin: 'md' }
+      ]
+    }
+  };
+
+  return {
+    tenant_name: tenantName,
+    total_amount: totalAmt,
+    text_message: textMessage,
+    flex_message_template: flexTemplate,
+    share_url: `https://line.me/R/share?text=${encodeURIComponent(textMessage)}`,
+    direct_chat_url: tenant?.line_id ? `https://line.me/ti/p/~${encodeURIComponent(tenant.line_id.replace(/^@/, ''))}` : ''
+  };
+}
+
+// LINE OA Quick Update Tenant LINE Contact (Inline from Billing/LINE Panel)
+app.patch('/api/tenants/:id/line-contact', async (req, res) => {
+  const { id } = req.params;
+  const lineId = String(req.body.line_id ?? '').trim();
+  const lineUserId = String(req.body.line_user_id ?? '').trim();
+
+  const { data, error } = await supabase
+    .from('tenants')
+    .update({
+      line_id: lineId,
+      line_user_id: lineUserId,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', id)
+    .select()
+    .single();
+  if (error) return res.status(500).json({ error: error.message });
+
+  await supabase.from('tenant_monthly_sync_logs').insert({
+    tenant_id: data.id,
+    tenant_name: data.name,
+    room_number: data.room_number,
+    sync_period: data.last_verified_period || `${THAI_MONTHS[new Date().getMonth()]} ${new Date().getFullYear() + 543}`,
+    action_type: 'line_contact_update',
+    tenant_snapshot: data,
+    notes: `อัปเดตข้อมูลติดต่อ LINE (LINE ID: ${lineId || '-'}, User ID: ${lineUserId || '-'})`
+  });
+
+  res.json(data);
+});
+
+// LINE OA Rooms Status & Dispatch History for Batch Billing Selection
+app.get('/api/line/rooms-status', async (req, res) => {
+  const billingMonth = String(req.query.billing_month || 'มกราคม');
+  const billingYearBe = Number(req.query.billing_year_be || 2570);
+
+  const [
+    { data: settings },
+    { data: rooms, error: rErr },
+    { data: tenants },
+    { data: notes },
+    { data: invoices },
+    { data: dispatchLogs }
+  ] = await Promise.all([
+    supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
+    supabase.from('rooms').select('*').order('sort_order', { ascending: true }).order('room_number', { ascending: true }),
+    supabase.from('tenants').select('*').eq('is_active', true),
+    supabase.from('monthly_meter_notes').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe),
+    supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe),
+    supabase.from('line_dispatch_logs').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).order('sent_at', { ascending: false })
+  ]);
+
+  if (rErr) return res.status(500).json({ error: rErr.message });
+
+  const tenantMap = {};
+  for (const t of tenants || []) {
+    if (t.room_id) tenantMap[t.room_id] = t;
+    tenantMap[t.room_number] = t;
+  }
+  const noteMap = Object.fromEntries((notes || []).map((n) => [n.room_number, n]));
+  const invMap = Object.fromEntries((invoices || []).map((i) => [i.room_number, i]));
+  const lastLogByRoom = {};
+  for (const lg of dispatchLogs || []) {
+    if (!lastLogByRoom[lg.room_number]) lastLogByRoom[lg.room_number] = lg;
+  }
+
+  const items = (rooms || []).map((r) => {
+    const t = tenantMap[r.id] || tenantMap[r.room_number] || null;
+    const n = noteMap[r.room_number] || invMap[r.room_number] || null;
+    const isVacant = (n?.occupancy_status === 'vacant') || (!n && (r.status === 'vacant' || r.status === 'available'));
+    const isRecorded = Boolean(n && (n.note_status === 'billed' || n.note_status === 'recorded' || String(n.electric_curr || '').trim() !== '' || invMap[r.room_number]));
+    const lastLog = lastLogByRoom[r.room_number] || null;
+    const preview = buildLineBillPayload({ settings, room: r, tenant: t, note: n, billingMonth, billingYearBe });
+
+    return {
+      room_id: r.id,
+      room_number: r.room_number,
+      zone: r.zone,
+      sort_order: r.sort_order,
+      room_status: r.status,
+      is_vacant: isVacant,
+      is_recorded: isRecorded,
+      tenant_id: t?.id || null,
+      tenant_name: n?.tenant_name || t?.name || '',
+      tenant_phone: t?.phone || '',
+      tenant_line_id: t?.line_id || '',
+      tenant_line_user_id: t?.line_user_id || '',
+      total_amount: preview.total_amount,
+      payment_status: n?.payment_status || 'unpaid',
+      last_dispatch: lastLog,
+      has_line_contact: Boolean(t?.line_id || t?.line_user_id),
+      can_push_api: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN && t?.line_user_id),
+      text_message: preview.text_message,
+      share_url: preview.share_url,
+      direct_chat_url: preview.direct_chat_url
+    };
+  });
+
+  res.json({
+    billing_month: billingMonth,
+    billing_year_be: billingYearBe,
+    line_oa_configured: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN),
+    line_oa_id: settings?.line_oa_id || '',
+    summary: {
+      total_rooms: items.length,
+      recorded_count: items.filter((i) => i.is_recorded).length,
+      with_line_count: items.filter((i) => i.has_line_contact).length,
+      sent_count: items.filter((i) => i.last_dispatch?.status === 'sent').length,
+      prepared_count: items.filter((i) => Boolean(i.last_dispatch)).length
+    },
+    items,
+    dispatch_logs: (dispatchLogs || []).slice(0, 60)
+  });
+});
+
+// LINE OA Batch Dispatch (Select All or Specific Rooms from Database)
+app.post('/api/line/dispatch-batch', async (req, res) => {
+  const b = req.body;
+  const billingMonth = String(b.billing_month || 'มกราคม');
+  const billingYearBe = Number(b.billing_year_be || 2570);
+  const roomNumbers = Array.isArray(b.room_numbers) ? b.room_numbers.map((r) => String(r)) : [];
+  const sendMode = b.send_mode === 'text' ? 'text' : 'flex';
+  const customFooter = String(b.custom_footer || '').trim();
+
+  if (roomNumbers.length === 0) {
+    return res.status(400).json({ error: 'กรุณาติ๊กเลือกห้องพักอย่างน้อย 1 ห้องก่อนส่ง LINE OA' });
+  }
+
+  const [{ data: settings }, { data: rooms }, { data: tenants }, { data: notes }, { data: invoices }] = await Promise.all([
+    supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
+    supabase.from('rooms').select('*').in('room_number', roomNumbers),
+    supabase.from('tenants').select('*').eq('is_active', true),
+    supabase.from('monthly_meter_notes').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers),
+    supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers)
+  ]);
+
+  const roomMap = Object.fromEntries((rooms || []).map((r) => [r.room_number, r]));
+  const tenantMap = {};
+  for (const t of tenants || []) {
+    if (t.room_id) tenantMap[t.room_id] = t;
+    tenantMap[t.room_number] = t;
+  }
+  const noteMap = Object.fromEntries((notes || []).map((n) => [n.room_number, n]));
+  const invMap = Object.fromEntries((invoices || []).map((i) => [i.room_number, i]));
+
+  const lineToken = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
+  const results = [];
+  const logRows = [];
+
+  for (const rmNo of roomNumbers) {
+    const room = roomMap[rmNo];
+    if (!room) continue;
+    const tenant = tenantMap[room.id] || tenantMap[rmNo] || null;
+    const note = noteMap[rmNo] || invMap[rmNo] || null;
+    const built = buildLineBillPayload({ settings, room, tenant, note, billingMonth, billingYearBe, customFooter });
+
+    let status = 'queued_template';
+    let dispatchChannel = 'template_ready';
+    let errorMessage = '';
+
+    // If LINE OA Messaging API Token + Tenant LINE User ID (U...) exist, push directly via LINE API!
+    if (lineToken && tenant?.line_user_id && /^U[0-9a-f]{10,}$/i.test(tenant.line_user_id.trim())) {
+      try {
+        const messages = sendMode === 'flex'
+          ? [{
+              type: 'flex',
+              altText: `แจ้งค่าเช่า ${billingMonth} ${billingYearBe} ห้อง ${rmNo} ยอดรวม ฿${built.total_amount.toLocaleString()}`,
+              contents: built.flex_message_template
+            }]
+          : [{ type: 'text', text: built.text_message }];
+
+        const pushRes = await fetch('https://api.line.me/v2/bot/message/push', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${lineToken}`
+          },
+          body: JSON.stringify({
+            to: tenant.line_user_id.trim(),
+            messages
+          }),
+          signal: AbortSignal.timeout(10000)
+        });
+
+        if (pushRes.ok) {
+          status = 'sent';
+          dispatchChannel = 'messaging_api';
+        } else {
+          status = 'failed';
+          dispatchChannel = 'messaging_api';
+          errorMessage = `LINE API HTTP ${pushRes.status}: ${(await pushRes.text().catch(() => '')).slice(0, 180)}`;
+        }
+      } catch (err) {
+        status = 'failed';
+        dispatchChannel = 'messaging_api';
+        errorMessage = err.message;
+      }
+    }
+
+    const logEntry = {
+      room_id: room.id,
+      room_number: rmNo,
+      tenant_id: tenant?.id || null,
+      tenant_name: built.tenant_name,
+      billing_month: billingMonth,
+      billing_year_be: billingYearBe,
+      line_id: tenant?.line_id || '',
+      line_user_id: tenant?.line_user_id || '',
+      send_mode: sendMode,
+      dispatch_channel: dispatchChannel,
+      status,
+      total_amount: built.total_amount,
+      message_preview: built.text_message,
+      error_message: errorMessage,
+      sent_at: new Date().toISOString()
+    };
+    logRows.push(logEntry);
+
+    results.push({
+      ...logEntry,
+      tenant_phone: tenant?.phone || '',
+      share_url: built.share_url,
+      direct_chat_url: built.direct_chat_url,
+      flex_message_template: built.flex_message_template
+    });
+  }
+
+  if (logRows.length > 0) {
+    await supabase.from('line_dispatch_logs').insert(logRows);
+  }
+
+  const sentCount = results.filter((r) => r.status === 'sent').length;
+  const templateCount = results.filter((r) => r.status === 'queued_template').length;
+  const failedCount = results.filter((r) => r.status === 'failed').length;
+
+  await recordLog({
+    action_type: 'LINE_BATCH_DISPATCH',
+    description: `ส่ง/สร้างรายการแจ้งบิล LINE OA งวด ${billingMonth} ${billingYearBe} จำนวน ${results.length} ห้อง (ส่งผ่าน API: ${sentCount}, พร้อมแชร์ Template: ${templateCount}, ไม่สำเร็จ: ${failedCount})`,
+    metadata: { billing_month: billingMonth, billing_year_be: billingYearBe, room_numbers: roomNumbers, send_mode: sendMode }
+  });
+
+  res.json({
+    success: true,
+    line_oa_configured: Boolean(lineToken),
+    total_selected: results.length,
+    sent_count: sentCount,
+    template_ready_count: templateCount,
+    failed_count: failedCount,
+    results
+  });
+});
+
 // LINE OA Bill Template & Flex Message Preview Endpoint (uses tenant LINE ID + ready for LINE Messaging API)
 app.get('/api/line/template/:roomNumber', async (req, res) => {
   const roomNumber = decodeURIComponent(req.params.roomNumber);
@@ -2327,72 +2654,19 @@ app.get('/api/line/template/:roomNumber', async (req, res) => {
     supabase.from('monthly_meter_notes').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle()
   ]);
 
-  const dormName = settings?.dorm_name || 'หอพักอิ่มสุข';
-  const tenantName = note?.tenant_name || tenant?.name || '-';
-  const roomRate = Number(note?.room_rate ?? room?.monthly_rate ?? 0);
-  const waterTotal = Number(note?.water_total ?? 0);
-  const elecTotal = Number(note?.electric_total ?? 0);
-  const otherAmt = Number(note?.other_amount ?? 0);
-  const totalAmt = Number(note?.total_amount ?? (roomRate + waterTotal + elecTotal + otherAmt));
-  const waterDetail = note?.water_calc_type === 'meter'
-    ? `มิเตอร์ ${note.water_prev || '-'} → ${note.water_curr || '-'} (${note.water_units || 0} หน่วย)`
-    : 'เหมาจ่าย';
-  const elecDetail = `มิเตอร์ ${note?.electric_prev || '-'} → ${note?.electric_curr || '-'} (${note?.electric_units || 0} หน่วย)`;
-
-  const textMessage = [
-    `🏠 แจ้งค่าเช่าประจำเดือน ${billingMonth} ${billingYearBe}`,
-    `📍 ${dormName} — ห้อง ${roomNumber} (${room?.zone || ''})`,
-    `👤 ผู้เช่า: ${tenantName}`,
-    `──────────────────`,
-    `• ค่าห้อง: ${roomRate.toLocaleString()} บาท`,
-    `• ค่าน้ำ (${waterDetail}): ${waterTotal.toLocaleString()} บาท`,
-    `• ค่าไฟ (${elecDetail}): ${elecTotal.toLocaleString()} บาท`,
-    ...(otherAmt !== 0 ? [`• ${note?.other_description || 'รายการอื่นๆ'}: ${otherAmt.toLocaleString()} บาท`] : []),
-    `──────────────────`,
-    `💰 รวมยอดชำระทั้งสิ้น: ${totalAmt.toLocaleString()} บาท`,
-    `(${toThaiBahtText(totalAmt)})`,
-    ``,
-    `🏦 โอนเข้าบัญชี: ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'}`,
-    `ชื่อบัญชี: ${settings?.account_holder || 'นาง เอมอร ไทยนอ'}`,
-    `🙏 โอนแล้วกรุณาส่งสลิปกลับมาในแชทนี้ได้เลยครับ`
-  ].join('\n');
-
-  const flexTemplate = {
-    type: 'bubble',
-    header: {
-      type: 'box',
-      layout: 'vertical',
-      backgroundColor: '#0066EE',
-      contents: [
-        { type: 'text', text: `${dormName} • แจ้งบิลรายเดือน`, color: '#FFFFFF', weight: 'bold', size: 'sm' },
-        { type: 'text', text: `ห้อง ${roomNumber} • ${billingMonth} ${billingYearBe}`, color: '#DBEAFE', size: 'xs', margin: 'xs' }
-      ]
-    },
-    body: {
-      type: 'box',
-      layout: 'vertical',
-      spacing: 'sm',
-      contents: [
-        { type: 'text', text: `ผู้เช่า: ${tenantName}`, weight: 'bold', size: 'md' },
-        { type: 'separator' },
-        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ค่าห้องพัก', size: 'sm', color: '#555555' }, { type: 'text', text: `฿${roomRate.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
-        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าน้ำ (${waterDetail})`, size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: `฿${waterTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
-        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: `ค่าไฟ (${elecDetail})`, size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: `฿${elecTotal.toLocaleString()}`, size: 'sm', align: 'end', weight: 'bold' }] },
-        { type: 'separator' },
-        { type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: 'ยอดรวมสุทธิ', weight: 'bold', size: 'md' }, { type: 'text', text: `฿${totalAmt.toLocaleString()}`, weight: 'bold', size: 'lg', color: '#059669', align: 'end' }] },
-        { type: 'text', text: `โอนบัญชี ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'} (${settings?.account_holder || 'นาง เอมอร ไทยนอ'})`, size: 'xs', color: '#64748B', wrap: true, margin: 'md' }
-      ]
-    }
-  };
+  const built = buildLineBillPayload({ settings, room, tenant, note, billingMonth, billingYearBe });
 
   res.json({
     room_number: roomNumber,
-    tenant_name: tenantName,
+    tenant_name: built.tenant_name,
     tenant_phone: tenant?.phone || '',
     tenant_line_id: tenant?.line_id || '',
+    tenant_line_user_id: tenant?.line_user_id || '',
     line_oa_configured: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN),
-    text_message: textMessage,
-    flex_message_template: flexTemplate
+    text_message: built.text_message,
+    flex_message_template: built.flex_message_template,
+    share_url: built.share_url,
+    direct_chat_url: built.direct_chat_url
   });
 });
 

@@ -1360,8 +1360,12 @@ export default function RoomsZonesTenantsView({
                 <input value={tenantModal.phone || ''} onChange={(e) => setTenantModal({ ...tenantModal, phone: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
               </div>
               <div>
-                <label className="font-bold text-emerald-800 block mb-1">LINE ID ผู้เช่า (สำหรับเชื่อมต่อ LINE OA / ส่งบิล)</label>
+                <label className="font-bold text-emerald-800 block mb-1">LINE ID ผู้เช่า (สำหรับแชท LINE)</label>
                 <input value={tenantModal.line_id || ''} onChange={(e) => setTenantModal({ ...tenantModal, line_id: e.target.value })} placeholder="เช่น @lineid หรือ id ของผู้เช่า..." className="w-full border border-emerald-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="font-bold text-sky-800 block mb-1">LINE User ID (Uxxxx... สำหรับ Push ผ่าน LINE OA API)</label>
+                <input value={tenantModal.line_user_id || ''} onChange={(e) => setTenantModal({ ...tenantModal, line_user_id: e.target.value })} placeholder="เช่น U1234567890abcdef..." className="w-full border border-sky-300 rounded-xl px-3 py-2 text-sm font-mono" />
               </div>
               <div>
                 <label className="font-bold text-slate-700 block mb-1">เงินมัดจำ (บาท)</label>
