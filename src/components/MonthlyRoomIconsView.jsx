@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Home, DoorOpen, CheckCircle2, Clock, AlertTriangle, Search, Sparkles,
   Building2, Layers, MapPin, ChevronLeft, ChevronRight, X, Calculator,
-  History, SlidersHorizontal, ArrowUpRight, ArrowDownRight, Minus, Plus, Save, RefreshCw, RotateCcw
+  History, SlidersHorizontal, ArrowUpRight, ArrowDownRight, Minus, Plus, Save, RefreshCw, RotateCcw, Lock, Unlock
 } from 'lucide-react';
 import { THAI_MONTHS, formatCurrency, toThaiBahtText } from '../utils/bahtText.js';
 
@@ -345,6 +345,41 @@ export default function MonthlyRoomIconsView({
     }
   };
 
+  const handleTogglePeriodLock = async () => {
+    const currentlyLocked = Boolean(notebookData.period_lock?.is_locked);
+    const msg = currentlyLocked
+      ? `ต้องการ "ปลดล็อก" ข้อมูลงวดเดือน ${billingMonth} ${billingYearBe} เพื่อให้แก้ไขได้ใช่หรือไม่?`
+      : `ต้องการ "ล็อกไฟล์เก็บถาวร" งวดเดือน ${billingMonth} ${billingYearBe} เพื่อป้องกันการแก้ไข/ลบโดยไม่ตั้งใจใช่หรือไม่?`;
+    if (!window.confirm(msg)) return;
+
+    setLoading(true);
+    try {
+      const res = await fetch('/api/period-locks/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          billing_month: billingMonth,
+          billing_year_be: billingYearBe,
+          is_locked: !currentlyLocked
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'อัปเดตสถานะล็อกงวดไม่สำเร็จ');
+      if (showToast) {
+        showToast(
+          !currentlyLocked
+            ? `🔒 ล็อกไฟล์ปิดงวด ${billingMonth} ${billingYearBe} แล้ว (Hash: ${String(data.snapshot_hash || '').slice(0, 10)})`
+            : `🔓 ปลดล็อกงวด ${billingMonth} ${billingYearBe} แล้ว`
+        );
+      }
+      await fetchRoomsData();
+    } catch (err) {
+      if (showToast) showToast(err.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handlePrepareNextMonth = async () => {
     setLoading(true);
     try {
@@ -438,6 +473,33 @@ export default function MonthlyRoomIconsView({
                 <option key={y} value={y}>{y}</option>
               ))}
             </select>
+
+            <button
+              onClick={handleTogglePeriodLock}
+              disabled={loading}
+              title={
+                notebookData.period_lock?.is_locked
+                  ? `ล็อกถาวรเมื่อ ${String(notebookData.period_lock.locked_at || '').slice(0, 10)} (SHA-256: ${String(notebookData.period_lock.snapshot_hash || '').slice(0, 12)})`
+                  : 'ล็อกไฟล์เก็บข้อมูลเดือนนี้ถาวร'
+              }
+              className={`font-extrabold px-3.5 py-2 rounded-2xl text-xs sm:text-sm shadow-sm cursor-pointer flex items-center gap-1.5 min-h-[42px] transition border ${
+                notebookData.period_lock?.is_locked
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-600'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+              }`}
+            >
+              {notebookData.period_lock?.is_locked ? (
+                <>
+                  <Lock className="w-4 h-4" />
+                  <span>ล็อกไฟล์งวดนี้แล้ว</span>
+                </>
+              ) : (
+                <>
+                  <Unlock className="w-4 h-4" />
+                  <span>ล็อกปิดงวด</span>
+                </>
+              )}
+            </button>
 
             <button
               onClick={handlePrepareNextMonth}

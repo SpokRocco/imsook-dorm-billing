@@ -10,7 +10,9 @@ const rootDir = path.resolve(__dirname, '..');
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_KEY;
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabase = createClient(supabaseUrl, supabaseKey, {
+  db: { schema: 'dorm_imsook' }
+});
 
 async function seed() {
   console.log('🌱 Starting database seed into Supabase...');

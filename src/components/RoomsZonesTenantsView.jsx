@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  MapPin, Building2, Users, Plus, Edit3, Trash2, ArrowRightLeft, FileImage, Phone, X, Check, Search, History, DoorOpen, FileText
+  MapPin, Building2, Users, Plus, Edit3, Trash2, ArrowRightLeft, FileImage, Phone, X, Check, Search, History, DoorOpen, FileText, Wallet
 } from 'lucide-react';
 import { formatCurrency } from '../utils/bahtText.js';
 
@@ -626,6 +626,9 @@ export default function RoomsZonesTenantsView({
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
                             บิล {person.summary.invoice_count} ใบ (฿{formatCurrency(person.summary.total_paid)})
                           </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900">
+                            มัดจำ ฿{formatCurrency(person.summary.deposit_amount ?? pt?.deposit_amount ?? 0)}
+                          </span>
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -665,11 +668,11 @@ export default function RoomsZonesTenantsView({
                       </div>
 
                       {isExpanded && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-[11px]">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100 text-[11px]">
                           <div className="bg-slate-50 rounded-xl p-2.5 space-y-1.5">
                             <div className="font-extrabold text-slate-800 flex items-center gap-1">
                               <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600" />
-                              <span>ประวัติการเข้าพัก / ย้ายห้อง / เหตุการณ์ ({person.stays.length + person.history_logs.length})</span>
+                              <span>ประวัติเข้าพัก / ย้ายห้อง ({person.stays.length + person.history_logs.length})</span>
                             </div>
                             {person.stays.length === 0 && person.history_logs.length === 0 ? (
                               <div className="text-slate-400">ยังไม่มีประวัติการย้ายห้องหรือเหตุการณ์เพิ่มเติม</div>
@@ -713,6 +716,35 @@ export default function RoomsZonesTenantsView({
                                       ห้อง {inv.room_number} • {inv.billing_month} {inv.billing_year_be}
                                     </span>
                                     <span className="font-extrabold text-emerald-700 shrink-0">฿{formatCurrency(inv.total_amount)}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="bg-amber-50/70 rounded-xl p-2.5 space-y-1.5">
+                            <div className="font-extrabold text-amber-950 flex items-center gap-1">
+                              <Wallet className="w-3.5 h-3.5 text-amber-600" />
+                              <span>ล็อกประวัติเงินมัดจำ ({(person.deposit_logs || []).length})</span>
+                            </div>
+                            {(person.deposit_logs || []).length === 0 ? (
+                              <div className="text-slate-400">ยอดมัดจำปัจจุบัน ฿{formatCurrency(pt?.deposit_amount || 0)}</div>
+                            ) : (
+                              <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
+                                {(person.deposit_logs || []).map((dl) => (
+                                  <div key={dl.id} className="bg-white rounded-lg px-2 py-1 border border-amber-200 flex items-center justify-between gap-2">
+                                    <span className="font-semibold text-slate-700">
+                                      {dl.is_starred ? '⭐ ' : ''}
+                                      {dl.event_type === 'deduction'
+                                        ? `หักมัดจำ (ห้อง ${dl.room_number})`
+                                        : dl.event_type === 'refund'
+                                          ? `คืนมัดจำ (ห้อง ${dl.room_number})`
+                                          : `มัดจำห้อง ${dl.room_number}`}
+                                      {dl.notes ? ` — ${dl.notes}` : ''}
+                                    </span>
+                                    <span className={`font-extrabold shrink-0 ${dl.event_type === 'deduction' ? 'text-rose-600' : 'text-amber-700'}`}>
+                                      ฿{formatCurrency(dl.deposit_amount)}
+                                    </span>
                                   </div>
                                 ))}
                               </div>

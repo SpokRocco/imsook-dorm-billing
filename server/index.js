@@ -7,6 +7,7 @@ import { promisify } from 'util';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import { toThaiBahtText } from './bahtText.js';
 import { buildBillFormulaDetails, runBillAuditSubAgent } from './billAuditAgent.js';
 
@@ -52,7 +53,10 @@ app.use(express.json({ limit: '15mb' }));
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_KEY || process.env.VITE_SUPABASE_KEY;
-const supabase = createClient(supabaseUrl, supabaseKey);
+// Dedicated PostgreSQL schema `dorm_imsook`, strictly separated from krupock.com (`public` schema)
+const supabase = createClient(supabaseUrl, supabaseKey, {
+  db: { schema: 'dorm_imsook' }
+});
 
 const THAI_MONTHS = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
@@ -133,6 +137,7 @@ app.get('/api/health', (req, res) => {
 
 async function handleKeepAlive(req, res) {
   try {
+    const t0 = Date.now();
     const [{ data: zones, error: zErr }, { count: roomCount, error: rErr }] = await Promise.all([
       supabase.from('dorm_zones').select('id').limit(1),
       supabase.from('rooms').select('id', { count: 'exact', head: true })
@@ -145,22 +150,37 @@ async function handleKeepAlive(req, res) {
       });
     }
 
-    // Touch payment_settings.updated_at on POST (or ?write=1) so Supabase registers write activity without polluting logs
+    const latencyMs = Date.now() - t0;
+    const pingId = `dorm-api-${Date.now()}`;
+
     if (req.method === 'POST' || req.query.write === '1') {
-      const { data: firstSetting } = await supabase.from('payment_settings').select('id').limit(1).maybeSingle();
-      if (firstSetting?.id) {
-        await supabase
-          .from('payment_settings')
-          .update({ updated_at: new Date().toISOString() })
-          .eq('id', firstSetting.id);
-      }
+      await supabase.from('dorm_keepalive_logs').upsert(
+        {
+          id: pingId,
+          source: String(req.query.source || 'api-keepalive'),
+          note: `Dormitory schema (dorm_imsook) keepalive trigger (${roomCount ?? 0} rooms)`,
+          latency_ms: latencyMs,
+          rooms_count: roomCount ?? 0,
+          pinged_at: new Date().toISOString()
+        },
+        { onConflict: 'id' }
+      );
     }
+
+    const { data: recentLogs } = await supabase
+      .from('dorm_keepalive_logs')
+      .select('*')
+      .order('pinged_at', { ascending: false })
+      .limit(5);
 
     res.json({
       status: 'ok',
+      schema: 'dorm_imsook',
       supabase_connected: true,
       zones_sampled: (zones || []).length,
       rooms_count: roomCount ?? 0,
+      latency_ms: latencyMs,
+      recent_keepalive_logs: recentLogs || [],
       triggered_at: new Date().toISOString()
     });
   } catch (err) {
@@ -170,6 +190,74 @@ async function handleKeepAlive(req, res) {
 
 app.get('/api/keepalive', handleKeepAlive);
 app.post('/api/keepalive', handleKeepAlive);
+
+// 1A. Billing Period Archive & Lock Endpoints (ล็อกไฟล์ปิดงวดรายเดือน ป้องกันการแก้ไขย้อนหลัง)
+app.get('/api/period-locks', async (req, res) => {
+  const { data, error } = await supabase
+    .from('billing_period_locks')
+    .select('id, billing_month, billing_month_num, billing_year_be, is_locked, locked_at, locked_by, room_count, total_amount, snapshot_hash, notes, updated_at')
+    .order('billing_year_be', { ascending: false })
+    .order('billing_month_num', { ascending: false });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/period-locks/toggle', async (req, res) => {
+  const billingMonth = String(req.body.billing_month || '').trim();
+  const billingYearBe = Number(req.body.billing_year_be || 2569);
+  const lockState = req.body.is_locked !== false;
+  const lockedBy = String(req.body.locked_by || 'super_admin');
+  const notes = String(req.body.notes || '');
+
+  if (!billingMonth) return res.status(400).json({ error: 'กรุณาระบุเดือนที่ต้องการล็อก' });
+
+  const [{ data: notesRows }, { data: invRows }] = await Promise.all([
+    supabase.from('monthly_meter_notes').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).order('sort_order', { ascending: true }),
+    supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).order('room_number', { ascending: true })
+  ]);
+
+  const snapshotObj = {
+    billing_month: billingMonth,
+    billing_year_be: billingYearBe,
+    meter_notes: notesRows || [],
+    invoices: invRows || []
+  };
+  const snapshotHash = crypto.createHash('sha256').update(JSON.stringify(snapshotObj)).digest('hex');
+  const totalAmount = (notesRows || []).reduce((s, r) => s + Number(r.total_amount || 0), 0);
+
+  const { data: savedLock, error } = await supabase
+    .from('billing_period_locks')
+    .upsert(
+      {
+        billing_month: billingMonth,
+        billing_month_num: getMonthNumber(billingMonth),
+        billing_year_be: billingYearBe,
+        is_locked: lockState,
+        locked_at: new Date().toISOString(),
+        locked_by: lockedBy,
+        room_count: (notesRows || []).length,
+        total_amount: totalAmount,
+        snapshot_hash: snapshotHash,
+        snapshot_json: snapshotObj,
+        notes: notes || (lockState ? `ล็อกไฟล์ปิดงวดเดือน ${billingMonth} ${billingYearBe} เรียบร้อย` : `ปลดล็อกงวดเดือน ${billingMonth} ${billingYearBe}`),
+        updated_at: new Date().toISOString()
+      },
+      { onConflict: 'billing_month,billing_year_be' }
+    )
+    .select('id, billing_month, billing_month_num, billing_year_be, is_locked, locked_at, locked_by, room_count, total_amount, snapshot_hash, notes')
+    .single();
+
+  if (error) return res.status(500).json({ error: error.message });
+
+  await recordLog({
+    action_type: lockState ? 'PERIOD_LOCKED' : 'PERIOD_UNLOCKED',
+    description: `${lockState ? 'ล็อกปิดงวดเก็บถาวร' : 'ปลดล็อกงวด'} เดือน ${billingMonth} ${billingYearBe} (${(notesRows || []).length} ห้อง, ยอดรวม ${totalAmount.toLocaleString()} บ., SHA-256: ${snapshotHash.slice(0, 12)})`,
+    amount: totalAmount,
+    metadata: { billing_month: billingMonth, billing_year_be: billingYearBe, snapshot_hash: snapshotHash, is_locked: lockState }
+  });
+
+  res.json(savedLock);
+});
 
 // 1B. Dormitory Zones Endpoints (การแบ่งโซนบริเวณหอพัก)
 app.get('/api/zones', async (req, res) => {
@@ -647,13 +735,15 @@ app.get('/api/tenants/search-history', async (req, res) => {
     { data: allStays },
     { data: allLogs },
     { data: allInvoices },
-    { data: allAuditLogs }
+    { data: allAuditLogs },
+    { data: allDepositLogs }
   ] = await Promise.all([
     supabase.from('tenants').select('*').order('is_active', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('tenant_stays').select('*').order('start_date', { ascending: false }).order('created_at', { ascending: false }),
     supabase.from('history_logs').select('*').order('created_at', { ascending: false }).limit(1000),
     supabase.from('invoices').select('id, invoice_number, tenant_id, tenant_name, room_number, billing_month, billing_year_be, room_rate, water_total, electric_total, other_description, other_amount, total_amount, created_at').order('created_at', { ascending: false }),
-    supabase.from('bill_audit_logs').select('*').order('created_at', { ascending: false }).limit(500)
+    supabase.from('bill_audit_logs').select('*').order('created_at', { ascending: false }).limit(500),
+    supabase.from('tenant_deposit_logs').select('*').order('event_date', { ascending: false }).order('created_at', { ascending: false })
   ]);
 
   if (tErr) return res.status(500).json({ error: tErr.message });
@@ -676,7 +766,8 @@ app.get('/api/tenants/search-history', async (req, res) => {
         stays: [],
         history_logs: [],
         invoices: [],
-        audit_logs: []
+        audit_logs: [],
+        deposit_logs: []
       });
     }
     return groups.get(key);
@@ -722,6 +813,14 @@ app.get('/api/tenants/search-history', async (req, res) => {
     }
   }
 
+  for (const dl of allDepositLogs || []) {
+    const resolvedName = dl.tenant_name || (dl.tenant_id ? tenantById[dl.tenant_id]?.name : '');
+    if (resolvedName && matchesTokens(resolvedName)) {
+      const g = ensureGroup(resolvedName);
+      if (g) g.deposit_logs.push(dl);
+    }
+  }
+
   const results = [...groups.values()]
     .filter((g) => matchesTokens(g.tenant_name))
     .map((g) => {
@@ -735,6 +834,7 @@ app.get('/api/tenants/search-history', async (req, res) => {
       const transferCount = g.stays.filter((s) => s.event_type === 'room_transfer').length +
         g.history_logs.filter((l) => l.action_type === 'ROOM_TRANSFER').length;
       const totalPaid = g.invoices.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0);
+      const latestDeposit = g.deposit_logs[0]?.deposit_amount ?? primary?.deposit_amount ?? 0;
       return {
         tenant_name: g.tenant_name,
         primary_tenant: primary,
@@ -743,12 +843,15 @@ app.get('/api/tenants/search-history', async (req, res) => {
         history_logs: g.history_logs,
         invoices: g.invoices,
         audit_logs: g.audit_logs,
+        deposit_logs: g.deposit_logs,
         summary: {
           is_active: Boolean(g.tenant_records.some((r) => r.is_active)),
           current_room: primary?.room_number || '',
           rooms_stayed: [...roomsSet],
           transfer_count: transferCount,
           invoice_count: g.invoices.length,
+          deposit_amount: Number(latestDeposit || 0),
+          deposit_log_count: g.deposit_logs.length,
           total_paid: totalPaid
         }
       };
@@ -1571,7 +1674,8 @@ app.get('/api/meter-notes', async (req, res) => {
     { data: currNotes },
     { data: prevNotes },
     { data: currInvoices },
-    { data: prevInvoices }
+    { data: prevInvoices },
+    { data: periodLock }
   ] = await Promise.all([
     supabase.from('rooms').select('*').order('sort_order', { ascending: true }).order('room_number', { ascending: true }),
     supabase.from('dorm_zones').select('*').order('sort_order', { ascending: true }).order('name', { ascending: true }),
@@ -1579,7 +1683,8 @@ app.get('/api/meter-notes', async (req, res) => {
     supabase.from('monthly_meter_notes').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe),
     supabase.from('monthly_meter_notes').select('*').eq('billing_month', prevPeriod.month).eq('billing_year_be', prevPeriod.year_be),
     supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe),
-    supabase.from('invoices').select('*').eq('billing_month', prevPeriod.month).eq('billing_year_be', prevPeriod.year_be)
+    supabase.from('invoices').select('*').eq('billing_month', prevPeriod.month).eq('billing_year_be', prevPeriod.year_be),
+    supabase.from('billing_period_locks').select('id, billing_month, billing_year_be, is_locked, locked_at, locked_by, room_count, total_amount, snapshot_hash, notes').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle()
   ]);
 
   if (roomErr) return res.status(500).json({ error: roomErr.message });
@@ -1808,6 +1913,7 @@ app.get('/api/meter-notes', async (req, res) => {
     billing_year_be: billingYearBe,
     prev_period: prevPeriod,
     next_period: nextPeriod,
+    period_lock: periodLock || null,
     page: safePage,
     page_size: pageSize,
     total_items: filtered.length,
@@ -1851,6 +1957,20 @@ app.post('/api/meter-notes', async (req, res) => {
   const billingYearBe = Number(b.billing_year_be || 2569);
   const monthNum = getMonthNumber(billingMonth);
   const isRetroactiveCorrection = Boolean(b.is_retroactive_correction);
+
+  if (!b.unlock_override) {
+    const { data: lockRow } = await supabase
+      .from('billing_period_locks')
+      .select('is_locked')
+      .eq('billing_month', billingMonth)
+      .eq('billing_year_be', billingYearBe)
+      .maybeSingle();
+    if (lockRow?.is_locked) {
+      return res.status(423).json({
+        error: `งวดเดือน ${billingMonth} ${billingYearBe} ถูกล็อกปิดงวดถาวรแล้ว กรุณาปลดล็อกก่อนหากจำเป็นต้องแก้ไข`
+      });
+    }
+  }
 
   // Calculate units & totals accurately
   const wCalc = b.water_calc_type || 'meter';
@@ -2133,6 +2253,20 @@ app.post('/api/meter-notes/clear', async (req, res) => {
 
   if (!roomNumber || !billingMonth) {
     return res.status(400).json({ error: 'กรุณาระบุห้องและเดือนที่ต้องการเคลียร์ค่า' });
+  }
+
+  if (!req.body.unlock_override) {
+    const { data: lockRow } = await supabase
+      .from('billing_period_locks')
+      .select('is_locked')
+      .eq('billing_month', billingMonth)
+      .eq('billing_year_be', billingYearBe)
+      .maybeSingle();
+    if (lockRow?.is_locked) {
+      return res.status(423).json({
+        error: `งวดเดือน ${billingMonth} ${billingYearBe} ถูกล็อกปิดงวดถาวรแล้ว ไม่สามารถล้างค่าได้`
+      });
+    }
   }
 
   const prevPeriod = getPrevMonthAndYear(billingMonth, billingYearBe);
