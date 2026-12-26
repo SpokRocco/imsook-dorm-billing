@@ -16,12 +16,12 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [roomsSubTabDefault, setRoomsSubTabDefault] = useState('zones');
 
-  // Shared Billing Period State
-  const [billingMonth, setBillingMonth] = useState('ธันวาคม');
-  const [billingYearBe, setBillingYearBe] = useState(2569);
+  // Shared Billing Period State (ready for มกราคม 2570 billing, with Nov & Dec 2569 history complete)
+  const [billingMonth, setBillingMonth] = useState('มกราคม');
+  const [billingYearBe, setBillingYearBe] = useState(2570);
 
-  // Dashboard / Accounting Period State (defaults to พฤศจิกายน 2569 where rich baseline bills exist, synced cleanly)
-  const [dashMonth, setDashMonth] = useState('พฤศจิกายน');
+  // Dashboard / Accounting Period State (defaults to ธันวาคม 2569 — latest completed billing month)
+  const [dashMonth, setDashMonth] = useState('ธันวาคม');
   const [dashYearBe, setDashYearBe] = useState(2569);
 
   // Shared App Data from Node.js + Supabase
