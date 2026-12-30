@@ -61,7 +61,28 @@
     border: none !important;
   }
 
-  .a4-sheet,
+  .a4-sheet {
+    width: 210mm !important;
+    min-height: 296.5mm !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    overflow: visible !important;
+  }
+
+  .a4-sheet-landscape {
+    width: 296.5mm !important;
+    min-height: 209.5mm !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    overflow: visible !important;
+  }
+
   .a4-pdf-pair-sheet {
     width: 210mm !important;
     height: 296.5mm !important;
@@ -76,6 +97,7 @@
   }
 
   .a4-sheet:last-child,
+  .a4-sheet-landscape:last-child,
   .a4-pdf-pair-sheet:last-child {
     page-break-after: auto !important;
     break-after: auto !important;
@@ -95,6 +117,8 @@
   justify-content: space-between;
   box-sizing: border-box;
   color: #0f172a;
+  font-family: 'Sarabun', 'TH SarabunPSK', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 .a4-sheet-landscape {
@@ -109,6 +133,8 @@
   justify-content: space-between;
   box-sizing: border-box;
   color: #0f172a;
+  font-family: 'Sarabun', 'TH SarabunPSK', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 .a4-pdf-pair-sheet {
@@ -126,6 +152,7 @@
   box-sizing: border-box;
   overflow: hidden;
   font-family: 'Sarabun', 'TH SarabunPSK', sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 .half-a4-receipt {
@@ -138,6 +165,7 @@
   color: #000000;
   background-color: #ffffff;
   font-family: 'Sarabun', 'TH SarabunPSK', sans-serif;
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-direction: column;
   justify-content: space-between;

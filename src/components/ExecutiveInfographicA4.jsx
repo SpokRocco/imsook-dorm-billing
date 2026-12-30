@@ -1,11 +1,11 @@
 import React from 'react';
-import { formatNumber } from '../utils/bahtText.js';
+import { formatNumber, formatThaiDateArabic, toArabicDigits } from '../utils/bahtText.js';
 
 export default function ExecutiveInfographicA4({ dashboard = {}, settings = {} }) {
   const ms = dashboard?.monthly_summary || {};
   const dormName = settings?.dorm_name || 'หอพักอิ่มสุข';
 
-  const currentDateStr = new Date().toLocaleDateString('th-TH', {
+  const currentDateStr = formatThaiDateArabic(new Date(), {
     day: 'numeric',
     month: 'short',
     year: 'numeric'
@@ -50,14 +50,14 @@ export default function ExecutiveInfographicA4({ dashboard = {}, settings = {} }
                 {dormName} — รายงานสรุปผลประกอบการประจำเดือน
               </h1>
               <p className="text-xs text-slate-300 mt-0.5">
-                บัญชีรับโอนหลัก: {settings?.bank_name} {settings?.account_number} ({settings?.account_holder})
+                บัญชีรับโอนหลัก: {toArabicDigits(settings?.bank_name)} {toArabicDigits(settings?.account_number)} ({settings?.account_holder})
               </p>
             </div>
           </div>
           <div className="text-right bg-white/10 rounded-xl px-4 py-2.5 border border-white/15 shrink-0">
             <div className="text-[11px] text-emerald-300 font-semibold uppercase">ประจำงวดเดือน</div>
-            <div className="text-xl font-extrabold">{dashboard?.month || 'พฤศจิกายน'} {dashboard?.year_be || 2569}</div>
-            <div className="text-[10px] text-slate-300">พิมพ์เมื่อ: {currentDateStr}</div>
+            <div className="text-xl font-extrabold whitespace-nowrap">{dashboard?.month || 'พฤศจิกายน'} {toArabicDigits(dashboard?.year_be || 2569)}</div>
+            <div className="text-[11px] text-slate-300 whitespace-nowrap">พิมพ์เมื่อ: {currentDateStr}</div>
           </div>
         </div>
 
@@ -242,7 +242,7 @@ export default function ExecutiveInfographicA4({ dashboard = {}, settings = {} }
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2">
               ⚡ 5 อันดับห้องที่ใช้ไฟฟ้าสูงสุด ({dashboard?.month})
             </h3>
-            <table className="w-full text-[11px] border-collapse">
+            <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-400 text-left">
                   <th className="py-1">ห้อง</th>
@@ -273,7 +273,7 @@ export default function ExecutiveInfographicA4({ dashboard = {}, settings = {} }
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-2">
               📋 รายการซ่อมบำรุงและค่าใช้จ่ายสำคัญ ({(dashboard?.month_accounting || []).length} รายการ)
             </h3>
-            <table className="w-full text-[11px] border-collapse">
+            <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-400 text-left">
                   <th className="py-1">วันที่</th>

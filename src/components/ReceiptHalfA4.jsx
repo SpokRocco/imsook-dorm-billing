@@ -1,5 +1,5 @@
 import React from 'react';
-import { toThaiBahtText, formatNumber } from '../utils/bahtText.js';
+import { toThaiBahtText, formatNumber, toArabicDigits } from '../utils/bahtText.js';
 
 /**
  * Exact Half-A4 Receipt Component (210mm x 147.8mm)
@@ -97,15 +97,15 @@ export default function ReceiptHalfA4({
   const cellBorder = { border: '1px solid #000000' };
 
   return (
-    <div className="half-a4-receipt" style={{ backgroundColor: '#ffffff', color: '#000000' }}>
+    <div className="half-a4-receipt" style={{ backgroundColor: '#ffffff', color: '#000000', fontVariantNumeric: 'tabular-nums' }}>
       {/* TOP HEADER BLOCK */}
       <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '2px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 700, color: '#000000' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '8px' }}>
+          <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#000000', whiteSpace: 'nowrap' }}>
             {dormName}
           </div>
-          <div style={{ fontSize: '11px', color: '#334155' }}>
-            {safeDoc.zone ? `โซน: ${safeDoc.zone}` : ''}
+          <div style={{ fontSize: '11.5px', color: '#334155', whiteSpace: 'nowrap' }}>
+            {safeDoc.zone ? `โซน: ${toArabicDigits(safeDoc.zone)}` : ''}
           </div>
         </div>
 
@@ -127,7 +127,7 @@ export default function ReceiptHalfA4({
               />
             ) : (
               <span style={{ display: 'inline-block', minWidth: '32px', textAlign: 'center', fontWeight: 600, ...dotStyle }}>
-                {safeDoc.doc_day || '1'}
+                {toArabicDigits(safeDoc.doc_day || '1')}
               </span>
             )}
           </div>
@@ -193,7 +193,7 @@ export default function ReceiptHalfA4({
               />
             ) : (
               <span style={{ flex: 1, fontWeight: 600, padding: '0 8px', marginRight: '8px', ...dotStyle }}>
-                {safeDoc.tenant_name}
+                {toArabicDigits(safeDoc.tenant_name)}
               </span>
             )}
           </div>
@@ -212,7 +212,7 @@ export default function ReceiptHalfA4({
               />
             ) : (
               <span style={{ minWidth: '52px', textAlign: 'center', fontWeight: 700, padding: '0 6px', marginRight: '8px', ...dotStyle }}>
-                {safeDoc.room_number}
+                {toArabicDigits(safeDoc.room_number)}
               </span>
             )}
 
@@ -244,7 +244,7 @@ export default function ReceiptHalfA4({
               />
             ) : (
               <span style={{ minWidth: '42px', textAlign: 'center', fontWeight: 600, padding: '0 4px', ...dotStyle }}>
-                {safeDoc.billing_year_be}
+                {toArabicDigits(safeDoc.billing_year_be)}
               </span>
             )}
           </div>
@@ -275,11 +275,11 @@ export default function ReceiptHalfA4({
                   style={{ width: '100%', fontSize: '13.5px', fontWeight: 500 }}
                 />
               ) : (
-                <span>{displayRoomLabel}</span>
+                <span>{toArabicDigits(displayRoomLabel)}</span>
               )}
             </td>
             <td style={{ ...cellBorder, textAlign: 'center' }}>
-              {isDaily && !isBlank ? safeDoc.days_count : ''}
+              {isDaily && !isBlank ? toArabicDigits(safeDoc.days_count) : ''}
             </td>
             <td style={{ ...cellBorder, textAlign: 'center' }}>&nbsp;</td>
             <td style={{ ...cellBorder, textAlign: 'right', fontWeight: 600 }}>
@@ -315,7 +315,7 @@ export default function ReceiptHalfA4({
                     />
                   ) : (
                     <span style={{ display: 'inline-block', minWidth: '40px', textAlign: 'center', fontWeight: 600 }}>
-                      {safeDoc.water_prev || ''}
+                      {toArabicDigits(safeDoc.water_prev || '')}
                     </span>
                   )}
                   <span>ครั้งหลัง</span>
@@ -330,7 +330,7 @@ export default function ReceiptHalfA4({
                     />
                   ) : (
                     <span style={{ display: 'inline-block', minWidth: '40px', textAlign: 'center', fontWeight: 600 }}>
-                      {safeDoc.water_curr || ''}
+                      {toArabicDigits(safeDoc.water_curr || '')}
                     </span>
                   )}
                 </div>
@@ -347,7 +347,7 @@ export default function ReceiptHalfA4({
               ) : (
                 <span>
                   {safeDoc.water_calc_type === 'meter' && safeDoc.water_units
-                    ? safeDoc.water_units
+                    ? toArabicDigits(safeDoc.water_units)
                     : safeDoc.water_calc_type !== 'meter' && safeDoc.water_total
                       ? 'เหมาจ่าย'
                       : ''}
@@ -363,7 +363,7 @@ export default function ReceiptHalfA4({
                   style={{ width: '100%', textAlign: 'center' }}
                 />
               ) : (
-                <span>{safeDoc.water_calc_type === 'meter' ? (safeDoc.water_unit_price || 10) : ''}</span>
+                <span>{safeDoc.water_calc_type === 'meter' ? toArabicDigits(safeDoc.water_unit_price || 10) : ''}</span>
               )}
             </td>
             <td style={{ ...cellBorder, textAlign: 'right', fontWeight: 600 }}>
@@ -399,7 +399,7 @@ export default function ReceiptHalfA4({
                     />
                   ) : (
                     <span style={{ display: 'inline-block', minWidth: '40px', textAlign: 'center', fontWeight: 600 }}>
-                      {safeDoc.electric_prev || ''}
+                      {toArabicDigits(safeDoc.electric_prev || '')}
                     </span>
                   )}
                   <span>ครั้งหลัง</span>
@@ -414,7 +414,7 @@ export default function ReceiptHalfA4({
                     />
                   ) : (
                     <span style={{ display: 'inline-block', minWidth: '40px', textAlign: 'center', fontWeight: 600 }}>
-                      {safeDoc.electric_curr || ''}
+                      {toArabicDigits(safeDoc.electric_curr || '')}
                     </span>
                   )}
                 </div>
@@ -429,7 +429,7 @@ export default function ReceiptHalfA4({
                   style={{ width: '100%', textAlign: 'center' }}
                 />
               ) : (
-                <span>{safeDoc.electric_units ? safeDoc.electric_units : ''}</span>
+                <span>{safeDoc.electric_units ? toArabicDigits(safeDoc.electric_units) : ''}</span>
               )}
             </td>
             <td style={{ ...cellBorder, textAlign: 'center' }}>
@@ -441,7 +441,7 @@ export default function ReceiptHalfA4({
                   style={{ width: '100%', textAlign: 'center' }}
                 />
               ) : (
-                <span>{safeDoc.electric_units ? (safeDoc.electric_unit_price || 8) : ''}</span>
+                <span>{safeDoc.electric_units ? toArabicDigits(safeDoc.electric_unit_price || 8) : ''}</span>
               )}
             </td>
             <td style={{ ...cellBorder, textAlign: 'right', fontWeight: 600 }}>
@@ -474,7 +474,7 @@ export default function ReceiptHalfA4({
                 />
               ) : (
                 <span style={{ fontWeight: safeDoc.other_description ? 600 : 400 }}>
-                  {safeDoc.other_description ? `อื่นๆ  ${safeDoc.other_description}` : 'อื่นๆ'}
+                  {safeDoc.other_description ? `อื่นๆ  ${toArabicDigits(safeDoc.other_description)}` : 'อื่นๆ'}
                 </span>
               )}
             </td>
@@ -537,8 +537,8 @@ export default function ReceiptHalfA4({
           <div style={{ fontSize: '14.5px', fontWeight: 700, lineHeight: 1.5, color: '#000000' }}>
             <div>
               <span>โอนเลขบัญชี :</span>
-              <span style={{ marginLeft: '12px' }}>{bankName}</span>
-              <span style={{ marginLeft: '8px' }}>{accountNumber}</span>
+              <span style={{ marginLeft: '12px' }}>{toArabicDigits(bankName)}</span>
+              <span style={{ marginLeft: '8px' }}>{toArabicDigits(accountNumber)}</span>
             </div>
             <div style={{ paddingLeft: '94px' }}>
               {accountHolder}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { toThaiBahtText, formatNumber, getMonthNumber } from '../utils/bahtText.js';
+import { toThaiBahtText, formatNumber, getMonthNumber, toArabicDigits } from '../utils/bahtText.js';
 
 export default function ProfessionalAccountingReportA4({ dashboard = {}, transactions = [], settings = {} }) {
   const ms = dashboard?.monthly_summary || {};
@@ -9,10 +9,10 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
   const bahtTextNet = toThaiBahtText(netProfit);
 
   return (
-    <div className="a4-sheet p-8 bg-white text-slate-900 flex flex-col justify-between">
+    <div className="a4-sheet p-7 bg-white text-slate-900 flex flex-col justify-between" style={{ fontVariantNumeric: 'tabular-nums' }}>
       <div className="space-y-4">
         {/* Formal Header */}
-        <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between">
+        <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between gap-3">
           <div>
             <div className="text-xs font-bold uppercase tracking-widest text-indigo-700">
               OFFICIAL FINANCIAL &amp; ACCOUNTING STATEMENT (A4)
@@ -20,14 +20,14 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
             <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">
               งบกำไรขาดทุนและรายงานบัญชีรายรับ-รายจ่ายหอพัก
             </h1>
-            <p className="text-xs text-slate-600 mt-0.5">
-              โครงการ: <strong>{dormName}</strong> • บัญชีหลัก: {settings?.bank_name} {settings?.account_number} ({settings?.account_holder})
+            <p className="text-[13px] text-slate-600 mt-0.5">
+              โครงการ: <strong>{dormName}</strong> • บัญชีหลัก: {toArabicDigits(settings?.bank_name)} {toArabicDigits(settings?.account_number)} ({settings?.account_holder})
             </p>
           </div>
-          <div className="text-right border border-slate-300 rounded-xl px-4 py-2 bg-slate-50">
-            <div className="text-[11px] font-semibold text-slate-500">งวดบัญชีประจำเดือน</div>
-            <div className="text-lg font-extrabold text-slate-900">{dashboard?.month} พ.ศ. {dashboard?.year_be}</div>
-            <div className="text-[10px] text-slate-500">เลขที่เอกสาร: FIN-{dashboard?.year_be}{String(monthNum).padStart(2, '0')}</div>
+          <div className="text-right shrink-0 border border-slate-300 rounded-xl px-4 py-2 bg-slate-50">
+            <div className="text-xs font-semibold text-slate-500">งวดบัญชีประจำเดือน</div>
+            <div className="text-lg font-extrabold text-slate-900 whitespace-nowrap">{dashboard?.month} พ.ศ. {toArabicDigits(dashboard?.year_be)}</div>
+            <div className="text-xs text-slate-500 whitespace-nowrap">เลขที่เอกสาร: FIN-{toArabicDigits(dashboard?.year_be)}{String(monthNum).padStart(2, '0')}</div>
           </div>
         </div>
 
@@ -60,7 +60,7 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
           <h2 className="text-xs font-extrabold uppercase tracking-wider bg-slate-800 text-white px-3 py-1.5 rounded-t-lg">
             ส่วนที่ 1: งบสรุปรายรับ-รายจ่ายตามหมวดหมู่ (Income Breakdown)
           </h2>
-          <table className="w-full text-xs border-collapse border border-slate-300">
+          <table className="w-full text-[13px] border-collapse border border-slate-300">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
                 <th className="py-1.5 px-3 text-left border-r border-slate-300 w-[12%]">รหัสหมวด</th>
@@ -117,7 +117,7 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
           <h2 className="text-xs font-extrabold uppercase tracking-wider bg-slate-800 text-white px-3 py-1.5 rounded-t-lg">
             ส่วนที่ 2: ทะเบียนรายการค่าซ่อมบำรุง ต้นทุนสาธารณูปโภค และค่าใช้จ่ายแฝง ({transactions.length} รายการ)
           </h2>
-          <table className="w-full text-[11.5px] border-collapse border border-slate-300">
+          <table className="w-full text-xs border-collapse border border-slate-300">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
                 <th className="py-1.5 px-2 text-left border-r border-slate-300">วันที่</th>
@@ -132,13 +132,13 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
             <tbody className="divide-y divide-slate-200">
               {transactions.map((tx) => (
                 <tr key={tx.id}>
-                  <td className="py-1 px-2 border-r border-slate-300 whitespace-nowrap">{tx.tx_date}</td>
-                  <td className="py-1 px-2 border-r border-slate-300 font-mono text-[10.5px]">{tx.reference_doc || tx.tx_code}</td>
-                  <td className="py-1 px-2 border-r border-slate-300">{tx.category}</td>
-                  <td className="py-1 px-2 border-r border-slate-300 font-medium">{tx.title}</td>
-                  <td className="py-1 px-2 border-r border-slate-300 text-center">{tx.room_number || 'ส่วนกลาง'}</td>
-                  <td className="py-1 px-2 border-r border-slate-300 text-center">
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  <td className="py-1.5 px-2 border-r border-slate-300 whitespace-nowrap">{toArabicDigits(tx.tx_date)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-300 font-mono text-xs">{toArabicDigits(tx.reference_doc || tx.tx_code)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-300">{toArabicDigits(tx.category)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-300 font-medium">{toArabicDigits(tx.title)}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-300 text-center">{toArabicDigits(tx.room_number || 'ส่วนกลาง')}</td>
+                  <td className="py-1.5 px-2 border-r border-slate-300 text-center">
+                    <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
                       tx.cost_nature === 'hidden'
                         ? 'bg-purple-100 text-purple-800'
                         : tx.tx_type === 'income'
@@ -148,7 +148,7 @@ export default function ProfessionalAccountingReportA4({ dashboard = {}, transac
                       {tx.tx_type === 'income' ? 'รายรับเสริม' : (tx.cost_nature === 'hidden' ? 'ค่าใช้จ่ายแฝง' : 'ต้นทุนทางตรง')}
                     </span>
                   </td>
-                  <td className={`py-1 px-2 text-right font-bold ${tx.tx_type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  <td className={`py-1.5 px-2 text-right font-bold ${tx.tx_type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
                     {tx.tx_type === 'income' ? '+' : '-'}{formatNumber(tx.amount)}
                   </td>
                 </tr>

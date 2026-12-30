@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Bot, History, Search, RefreshCw, Calculator } from 'lucide-react';
-import { THAI_MONTHS, formatCurrency } from '../utils/bahtText.js';
+import { THAI_MONTHS, formatCurrency, formatThaiDateTimeArabic } from '../utils/bahtText.js';
 
 export default function BillAuditLogsView({ billingMonth, billingYearBe, showToast }) {
   const [subTab, setSubTab] = useState('subagent'); // 'subagent' | 'history'
@@ -59,16 +59,7 @@ export default function BillAuditLogsView({ billingMonth, billingYearBe, showToa
     else fetchHistoryLogs();
   }, [subTab, fetchAuditLogs, fetchHistoryLogs]);
 
-  const formatDateTime = (iso) => {
-    if (!iso) return '-';
-    return new Date(iso).toLocaleString('th-TH', {
-      day: '2-digit',
-      month: 'short',
-      year: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
+  const formatDateTime = (iso) => formatThaiDateTimeArabic(iso);
 
   const statusBadge = (status) => {
     const map = {

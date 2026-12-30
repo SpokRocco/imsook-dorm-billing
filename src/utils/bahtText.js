@@ -56,14 +56,45 @@ export function toThaiBahtText(amount) {
   return result;
 }
 
+const THAI_TO_ARABIC_MAP = {
+  '๐': '0', '๑': '1', '๒': '2', '๓': '3', '๔': '4',
+  '๕': '5', '๖': '6', '๗': '7', '๘': '8', '๙': '9'
+};
+
+export function toArabicDigits(val) {
+  if (val === null || val === undefined) return '';
+  return String(val).replace(/[๐-๙]/g, (ch) => THAI_TO_ARABIC_MAP[ch] || ch);
+}
+
+export function formatThaiDateArabic(dateInput = new Date(), options = { day: 'numeric', month: 'short', year: 'numeric' }) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (isNaN(d.getTime())) return '-';
+  return toArabicDigits(d.toLocaleDateString('th-TH-u-nu-latn', options));
+}
+
+export function formatThaiDateTimeArabic(dateInput) {
+  if (!dateInput) return '-';
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (isNaN(d.getTime())) return '-';
+  return toArabicDigits(
+    d.toLocaleString('th-TH-u-nu-latn', {
+      day: '2-digit',
+      month: 'short',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  );
+}
+
 export function formatNumber(val) {
   if (val === null || val === undefined || val === '') return '';
-  const n = Number(val);
-  if (isNaN(n)) return val;
-  return n.toLocaleString('en-US');
+  const n = Number(toArabicDigits(val));
+  if (isNaN(n)) return toArabicDigits(val);
+  return toArabicDigits(n.toLocaleString('en-US'));
 }
 
 export function formatCurrency(val) {
-  if (val === null || val === undefined || isNaN(val)) return '0';
-  return Number(val).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (val === null || val === undefined || isNaN(Number(toArabicDigits(val)))) return '0';
+  return toArabicDigits(Number(toArabicDigits(val)).toLocaleString('en-US', { maximumFractionDigits: 2 }));
 }

@@ -5,7 +5,7 @@ import {
 import ReceiptHalfA4 from './ReceiptHalfA4.jsx';
 import WifiPrintModal from './WifiPrintModal.jsx';
 import LineOaBatchSenderPanel from './LineOaBatchSenderPanel.jsx';
-import { THAI_MONTHS, formatNumber, formatCurrency } from '../utils/bahtText.js';
+import { THAI_MONTHS, formatNumber, formatCurrency, toArabicDigits } from '../utils/bahtText.js';
 import { exportA4ElementsToPdf } from '../utils/pdfGenerator.js';
 
 export default function MonthlyReportAndPdfView({
@@ -99,10 +99,10 @@ export default function MonthlyReportAndPdfView({
     return list;
   }, [allRoomsData, zoneFilter, statusFilter, sortBy]);
 
-  // Paginate Report Rows across A4 sheets cleanly
+  // Paginate Report Rows across A4 sheets so EVERY sheet fits strictly inside 1 A4 page (1:1 font scale, zero shrinking!)
   const rowsPerPage = orientation === 'landscape'
-    ? (density === 'compact' ? 22 : density === 'normal' ? 18 : 14)
-    : (density === 'compact' ? 32 : density === 'normal' ? 24 : 18);
+    ? (density === 'compact' ? 14 : density === 'normal' ? 11 : 9)
+    : (density === 'compact' ? 20 : density === 'normal' ? 16 : 13);
 
   const reportPages = useMemo(() => {
     const pages = [];
@@ -240,10 +240,10 @@ export default function MonthlyReportAndPdfView({
   ];
 
   const densityClass = density === 'compact'
-    ? 'text-[10.5px] py-1 px-1.5'
+    ? 'text-[12px] py-1 px-1 leading-snug'
     : density === 'large'
-      ? 'text-[13px] py-2 px-2.5'
-      : 'text-[11.5px] py-1.5 px-2';
+      ? 'text-[14px] py-2 px-1.5 leading-snug'
+      : 'text-[13px] py-1.5 px-1.5 leading-snug';
 
   return (
     <div className="space-y-5">
@@ -406,9 +406,9 @@ export default function MonthlyReportAndPdfView({
                   onChange={(e) => setDensity(e.target.value)}
                   className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white font-semibold"
                 >
-                  <option value="compact">กะทัดรัด (ใส่ได้สูงสุด 32 แถว/หน้า)</option>
-                  <option value="normal">มาตรฐาน (แนะนำ 24 แถว/หน้า)</option>
-                  <option value="large">ตัวอักษรใหญ่พิเศษ (18 แถว/หน้า)</option>
+                  <option value="compact">กะทัดรัด (12px • {orientation === 'landscape' ? '14' : '20'} แถว/หน้า)</option>
+                  <option value="normal">มาตรฐานเท่าตัวอย่างก่อนพิมพ์ (13px • {orientation === 'landscape' ? '11' : '16'} แถว/หน้า)</option>
+                  <option value="large">ตัวอักษรใหญ่พิเศษ (14px • {orientation === 'landscape' ? '9' : '13'} แถว/หน้า)</option>
                 </select>
               </div>
             </div>
@@ -489,29 +489,29 @@ export default function MonthlyReportAndPdfView({
                   ref={(el) => {
                     reportSheetsRef.current[pageIdx] = el;
                   }}
-                  className={`${orientation === 'landscape' ? 'a4-sheet-landscape' : 'a4-sheet'} p-7`}
+                  className={`${orientation === 'landscape' ? 'a4-sheet-landscape' : 'a4-sheet'} px-5 py-6`}
                 >
                   <div className="space-y-3">
                     {/* Sheet Header */}
-                    <div className="border-b-2 border-slate-900 pb-2.5 flex items-start justify-between gap-4">
-                      <div>
+                    <div className="border-b-2 border-slate-900 pb-2.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
                         <div className="text-xs font-extrabold text-emerald-700 uppercase tracking-wider">
                           {dormName} • MONTHLY SUMMARY REPORT (A4)
                         </div>
-                        <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5">{reportTitle}</h1>
-                        <p className="text-xs text-slate-600">{reportSubtitle}</p>
+                        <h1 className="text-xl font-extrabold text-slate-900 mt-0.5 leading-snug">{toArabicDigits(reportTitle)}</h1>
+                        <p className="text-[13px] text-slate-600">{toArabicDigits(reportSubtitle)}</p>
                       </div>
                       <div className="text-right shrink-0 border border-slate-300 rounded-xl px-3.5 py-2 bg-slate-50">
-                        <div className="text-[11px] font-bold text-slate-500">ประจำเดือน</div>
-                        <div className="text-base font-extrabold text-slate-900">{billingMonth} พ.ศ. {billingYearBe}</div>
-                        <div className="text-[10px] text-slate-500">
-                          หน้า {pageIdx + 1}/{reportPages.length} • {filteredReportRows.length} ห้อง {zoneFilter ? `(${zoneFilter})` : ''}
+                        <div className="text-xs font-bold text-slate-500">ประจำเดือน</div>
+                        <div className="text-base font-extrabold text-slate-900 whitespace-nowrap">{billingMonth} พ.ศ. {toArabicDigits(billingYearBe)}</div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+                          หน้า {toArabicDigits(pageIdx + 1)}/{toArabicDigits(reportPages.length)} • {toArabicDigits(filteredReportRows.length)} ห้อง {zoneFilter ? `(${toArabicDigits(zoneFilter)})` : ''}
                         </div>
                       </div>
                     </div>
 
                     {/* Full Control Table */}
-                    <table className="w-full border-collapse border border-slate-400 text-slate-900">
+                    <table className="w-full border-collapse border border-slate-400 text-slate-900" style={{ fontVariantNumeric: 'tabular-nums' }}>
                       <thead>
                         <tr className="bg-slate-900 text-white">
                           {columns.seq && <th className={`border border-slate-700 text-center ${densityClass}`}>#</th>}
@@ -534,22 +534,22 @@ export default function MonthlyReportAndPdfView({
                           const netOther = Number(row.other_amount || 0) - Number(row.deposit_deduction || 0);
                           return (
                             <tr key={row.room_number} className={rIdx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
-                              {columns.seq && <td className={`border border-slate-300 text-center ${densityClass}`}>{startIdx + rIdx + 1}</td>}
-                              {columns.zone && <td className={`border border-slate-300 text-left whitespace-nowrap ${densityClass}`}>{row.zone}</td>}
-                              {columns.room_number && <td className={`border border-slate-300 text-center font-extrabold ${densityClass}`}>{row.room_number}</td>}
-                              {columns.tenant_name && <td className={`border border-slate-300 text-left font-medium ${densityClass}`}>{row.tenant_name || '-'}</td>}
+                              {columns.seq && <td className={`border border-slate-300 text-center ${densityClass}`}>{toArabicDigits(startIdx + rIdx + 1)}</td>}
+                              {columns.zone && <td className={`border border-slate-300 text-left whitespace-nowrap ${densityClass}`}>{toArabicDigits(row.zone)}</td>}
+                              {columns.room_number && <td className={`border border-slate-300 text-center font-extrabold ${densityClass}`}>{toArabicDigits(row.room_number)}</td>}
+                              {columns.tenant_name && <td className={`border border-slate-300 text-left font-medium ${densityClass}`}>{toArabicDigits(row.tenant_name || '-')}</td>}
                               {columns.room_rate && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(row.room_rate)}</td>}
                               {columns.water_usage && (
                                 <td className={`border border-slate-300 text-center ${densityClass}`}>
                                   {row.water_calc_type === 'meter'
-                                    ? `${row.water_units || 0} หน่วย (${row.water_prev || '-'}→${row.water_curr || '-'})`
+                                    ? `${formatNumber(row.water_units || 0)} หน่วย (${toArabicDigits(row.water_prev || '-')}→${toArabicDigits(row.water_curr || '-')})`
                                     : `เหมาจ่าย (${formatCurrency(row.water_total)} บ.)`}
                                 </td>
                               )}
                               {columns.water_total && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(row.water_total)}</td>}
                               {columns.electric_usage && (
                                 <td className={`border border-slate-300 text-center ${densityClass}`}>
-                                  {row.electric_units || 0} หน่วย ({row.electric_prev || '-'}→{row.electric_curr || '-'})
+                                  {formatNumber(row.electric_units || 0)} หน่วย ({toArabicDigits(row.electric_prev || '-')}→{toArabicDigits(row.electric_curr || '-')})
                                 </td>
                               )}
                               {columns.electric_total && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(row.electric_total)}</td>}
@@ -569,8 +569,8 @@ export default function MonthlyReportAndPdfView({
                                 </td>
                               )}
                               {columns.formula && (
-                                <td className={`border border-slate-300 font-mono text-[10px] ${densityClass}`}>
-                                  {row.formula_expression}
+                                <td className={`border border-slate-300 font-mono text-xs ${densityClass}`}>
+                                  {toArabicDigits(row.formula_expression)}
                                 </td>
                               )}
                             </tr>
@@ -589,7 +589,7 @@ export default function MonthlyReportAndPdfView({
                         <tfoot>
                           <tr className="bg-slate-100 font-extrabold border-t-2 border-slate-900">
                             {columns.seq && <td className={`border border-slate-300 text-center ${densityClass}`}>รวม</td>}
-                            {columns.zone && <td className={`border border-slate-300 ${densityClass}`}>{filteredReportRows.length} ห้อง</td>}
+                            {columns.zone && <td className={`border border-slate-300 ${densityClass}`}>{toArabicDigits(filteredReportRows.length)} ห้อง</td>}
                             {columns.room_number && <td className={`border border-slate-300 ${densityClass}`} />}
                             {columns.tenant_name && <td className={`border border-slate-300 text-right ${densityClass}`}>ยอดรวมสุทธิทั้งหมด:</td>}
                             {columns.room_rate && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(reportTotals.room_rate)}</td>}
@@ -598,7 +598,7 @@ export default function MonthlyReportAndPdfView({
                             {columns.electric_usage && <td className={`border border-slate-300 text-center ${densityClass}`}>{formatCurrency(reportTotals.electric_units)} หน่วย</td>}
                             {columns.electric_total && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(reportTotals.electric_total)}</td>}
                             {columns.other_amount && <td className={`border border-slate-300 text-right ${densityClass}`}>{formatCurrency(reportTotals.other_signed)}</td>}
-                            {columns.total_amount && <td className={`border border-slate-300 text-right text-emerald-800 ${densityClass}`}>{formatCurrency(reportTotals.total_amount)} บ.</td>}
+                            {columns.total_amount && <td className={`border border-slate-300 text-right text-emerald-800 whitespace-nowrap ${densityClass}`}>{formatCurrency(reportTotals.total_amount)} บ.</td>}
                             {columns.status && <td className={`border border-slate-300 ${densityClass}`} />}
                             {columns.formula && <td className={`border border-slate-300 ${densityClass}`} />}
                           </tr>
@@ -608,18 +608,18 @@ export default function MonthlyReportAndPdfView({
                   </div>
 
                   {/* Sheet Sign-off Footer */}
-                  <div className="pt-3 border-t border-slate-300 flex flex-wrap items-end justify-between gap-4 text-[11px] text-slate-600 mt-4">
-                    <div>
-                      <div className="font-bold text-slate-800">หมายเหตุ: {footerNote}</div>
+                  <div className="pt-3 border-t border-slate-300 flex items-end justify-between gap-4 text-xs text-slate-600 mt-4">
+                    <div className="flex-1 min-w-0">
+                      <div className="font-bold text-slate-800">หมายเหตุ: {toArabicDigits(footerNote)}</div>
                       {showBankFooter && (
                         <div>
-                          บัญชีรับโอน: {settings?.bank_name} {settings?.account_number} ({settings?.account_holder})
+                          บัญชีรับโอน: {toArabicDigits(settings?.bank_name)} {toArabicDigits(settings?.account_number)} ({settings?.account_holder})
                         </div>
                       )}
                     </div>
-                    <div className="flex gap-8 text-center">
+                    <div className="flex gap-6 text-center shrink-0">
                       <div>
-                        <div className="w-32 border-b border-dotted border-slate-500 mb-1">&nbsp;</div>
+                        <div className="w-28 border-b border-dotted border-slate-500 mb-1">&nbsp;</div>
                         <div>ผู้จัดทำ / แอดมิน</div>
                       </div>
                       <div>
