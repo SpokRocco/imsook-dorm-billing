@@ -2346,19 +2346,20 @@ function buildLineBillPayload({
     `📍 ${dormName} — ห้อง ${room?.room_number || note?.room_number} (${room?.zone || note?.zone || ''})`,
     `👤 ผู้เช่า: ${tenantName}`,
     `──────────────────`,
-    `• ค่าห้อง: ${roomRate.toLocaleString()} บาท`,
-    `• ค่าน้ำ (${waterDetail}): ${waterTotal.toLocaleString()} บาท`,
-    `• ค่าไฟ (${elecDetail}): ${elecTotal.toLocaleString()} บาท`,
-    ...(otherAmt !== 0 ? [`• ${note?.other_description || 'รายการอื่นๆ'}: ${otherAmt.toLocaleString()} บาท`] : []),
-    ...(depDeduct > 0 ? [`• หักค่ามัดจำ: -${depDeduct.toLocaleString()} บาท`] : []),
+    `• ค่าห้อง: ${roomRate.toLocaleString('en-US')} บาท`,
+    `• ค่าน้ำ (${waterDetail}): ${waterTotal.toLocaleString('en-US')} บาท`,
+    `• ค่าไฟ (${elecDetail}): ${elecTotal.toLocaleString('en-US')} บาท`,
+    ...(otherAmt !== 0 ? [`• ${note?.other_description || 'รายการอื่นๆ'}: ${otherAmt.toLocaleString('en-US')} บาท`] : []),
+    ...(depDeduct > 0 ? [`• หักค่ามัดจำ: -${depDeduct.toLocaleString('en-US')} บาท`] : []),
     `──────────────────`,
-    `💰 รวมยอดชำระทั้งสิ้น: ${totalAmt.toLocaleString()} บาท`,
+    `💰 รวมยอดชำระทั้งสิ้น: ${totalAmt.toLocaleString('en-US')} บาท`,
     `(${toThaiBahtText(totalAmt)})`,
     ``,
     `🏦 โอนเข้าบัญชี: ${settings?.bank_name || 'ธ.ก.ส.'} ${settings?.account_number || '017562024411'}`,
     `ชื่อบัญชี: ${settings?.account_holder || 'นาง เอมอร ไทยนอ'}`,
+    ...(receiptImageUrl || receiptPdfUrl ? [``, `🧾 เอกสารใบเสร็จรับเงินค่าเช่าห้อง (ครึ่ง A4 เฉพาะห้องนี้):`] : []),
     ...(receiptImageUrl ? [`🖼️ รูปใบเสร็จครึ่ง A4 (JPEG): ${receiptImageUrl}`] : []),
-    ...(receiptPdfUrl ? [`📄 ไฟล์ใบเสร็จ PDF เฉพาะห้อง: ${receiptPdfUrl}`] : []),
+    ...(receiptPdfUrl ? [`📄 ไฟล์ใบเสร็จครึ่ง A4 (PDF): ${receiptPdfUrl}`] : []),
     customFooter ? `📌 ${customFooter}` : `🙏 โอนแล้วกรุณาส่งสลิปกลับมาในแชทนี้ได้เลยครับ`
   ];
   const textMessage = textLines.join('\n');
@@ -2495,11 +2496,67 @@ app.post('/api/line/upload-receipt-assets', async (req, res) => {
       receiptPdfUrl = `${pubPdf.publicUrl}?v=${cacheTag}`;
     }
 
+    const customFooter = String(b.custom_footer || '').trim();
+    const recordPrepared = Boolean(b.record_prepared);
+    let rebuiltPayload = null;
+
+    if (b.include_payload || recordPrepared) {
+      const [{ data: settings }, { data: room }, { data: tenant }, { data: note }, { data: inv }] = await Promise.all([
+        supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
+        supabase.from('rooms').select('*').eq('room_number', roomNumber).maybeSingle(),
+        supabase.from('tenants').select('*').eq('room_number', roomNumber).eq('is_active', true).maybeSingle(),
+        supabase.from('monthly_meter_notes').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle(),
+        supabase.from('invoices').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle()
+      ]);
+
+      rebuiltPayload = buildLineBillPayload({
+        settings,
+        room,
+        tenant,
+        note: note || inv || null,
+        billingMonth,
+        billingYearBe,
+        customFooter,
+        receiptImageUrl,
+        receiptPdfUrl
+      });
+
+      if (recordPrepared && room) {
+        await supabase.from('line_dispatch_logs').insert({
+          room_id: room.id,
+          room_number: roomNumber,
+          tenant_id: tenant?.id || null,
+          tenant_name: rebuiltPayload.tenant_name,
+          billing_month: billingMonth,
+          billing_year_be: billingYearBe,
+          line_id: tenant?.line_id || '',
+          line_user_id: tenant?.line_user_id || '',
+          send_mode: b.send_mode === 'text' ? 'text' : 'flex',
+          dispatch_channel: 'template_ready',
+          status: 'queued_template',
+          total_amount: rebuiltPayload.total_amount,
+          receipt_image_url: receiptImageUrl,
+          receipt_pdf_url: receiptPdfUrl,
+          message_preview: rebuiltPayload.text_message,
+          error_message: '',
+          sent_at: new Date().toISOString()
+        });
+      }
+    }
+
     res.json({
       success: true,
       room_number: roomNumber,
       receipt_image_url: receiptImageUrl,
-      receipt_pdf_url: receiptPdfUrl
+      receipt_pdf_url: receiptPdfUrl,
+      ...(rebuiltPayload
+        ? {
+            text_message: rebuiltPayload.text_message,
+            flex_message_template: rebuiltPayload.flex_message_template,
+            share_url: rebuiltPayload.share_url,
+            direct_chat_url: rebuiltPayload.direct_chat_url
+          }
+        : {})
     });
   } catch (err) {
     res.status(500).json({ error: `เกิดข้อผิดพลาดระหว่างอัปโหลดไฟล์ใบเสร็จ: ${err.message}` });
@@ -2578,7 +2635,18 @@ app.get('/api/line/rooms-status', async (req, res) => {
     const isVacant = (n?.occupancy_status === 'vacant') || (!n && (r.status === 'vacant' || r.status === 'available'));
     const isRecorded = Boolean(n && (n.note_status === 'billed' || n.note_status === 'recorded' || String(n.electric_curr || '').trim() !== '' || invMap[r.room_number]));
     const lastLog = lastLogByRoom[r.room_number] || null;
-    const preview = buildLineBillPayload({ settings, room: r, tenant: t, note: n, billingMonth, billingYearBe });
+    const savedImageUrl = String(lastLog?.receipt_image_url || '').trim();
+    const savedPdfUrl = String(lastLog?.receipt_pdf_url || '').trim();
+    const preview = buildLineBillPayload({
+      settings,
+      room: r,
+      tenant: t,
+      note: n,
+      billingMonth,
+      billingYearBe,
+      receiptImageUrl: savedImageUrl,
+      receiptPdfUrl: savedPdfUrl
+    });
 
     return {
       room_id: r.id,
@@ -2618,9 +2686,12 @@ app.get('/api/line/rooms-status', async (req, res) => {
       baht_text: toThaiBahtText(preview.total_amount),
       payment_status: n?.payment_status || 'unpaid',
       last_dispatch: lastLog,
+      receipt_image_url: savedImageUrl,
+      receipt_pdf_url: savedPdfUrl,
       has_line_contact: Boolean(t?.line_id || t?.line_user_id),
       can_push_api: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN && t?.line_user_id),
       text_message: preview.text_message,
+      flex_message_template: preview.flex_message_template,
       share_url: preview.share_url,
       direct_chat_url: preview.direct_chat_url
     };
@@ -2657,12 +2728,13 @@ app.post('/api/line/dispatch-batch', async (req, res) => {
     return res.status(400).json({ error: 'กรุณาติ๊กเลือกห้องพักอย่างน้อย 1 ห้องก่อนส่ง LINE OA' });
   }
 
-  const [{ data: settings }, { data: rooms }, { data: tenants }, { data: notes }, { data: invoices }] = await Promise.all([
+  const [{ data: settings }, { data: rooms }, { data: tenants }, { data: notes }, { data: invoices }, { data: existingLogs }] = await Promise.all([
     supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
     supabase.from('rooms').select('*').in('room_number', roomNumbers),
     supabase.from('tenants').select('*').eq('is_active', true),
     supabase.from('monthly_meter_notes').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers),
-    supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers)
+    supabase.from('invoices').select('*').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers),
+    supabase.from('line_dispatch_logs').select('room_number, receipt_image_url, receipt_pdf_url, sent_at').eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).in('room_number', roomNumbers).order('sent_at', { ascending: false })
   ]);
 
   const roomMap = Object.fromEntries((rooms || []).map((r) => [r.room_number, r]));
@@ -2673,6 +2745,12 @@ app.post('/api/line/dispatch-batch', async (req, res) => {
   }
   const noteMap = Object.fromEntries((notes || []).map((n) => [n.room_number, n]));
   const invMap = Object.fromEntries((invoices || []).map((i) => [i.room_number, i]));
+  const existingAssetMap = {};
+  for (const lg of existingLogs || []) {
+    if (!existingAssetMap[lg.room_number] && (lg.receipt_image_url || lg.receipt_pdf_url)) {
+      existingAssetMap[lg.room_number] = lg;
+    }
+  }
 
   const lineToken = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
   const results = [];
@@ -2684,8 +2762,9 @@ app.post('/api/line/dispatch-batch', async (req, res) => {
     const tenant = tenantMap[room.id] || tenantMap[rmNo] || null;
     const note = noteMap[rmNo] || invMap[rmNo] || null;
     const asset = receiptAssets[rmNo] || {};
-    const receiptImageUrl = String(asset.receipt_image_url || '').trim();
-    const receiptPdfUrl = String(asset.receipt_pdf_url || '').trim();
+    const prevAsset = existingAssetMap[rmNo] || {};
+    const receiptImageUrl = String(asset.receipt_image_url || prevAsset.receipt_image_url || '').trim();
+    const receiptPdfUrl = String(asset.receipt_pdf_url || prevAsset.receipt_pdf_url || '').trim();
     const built = buildLineBillPayload({
       settings,
       room,
@@ -2703,27 +2782,28 @@ app.post('/api/line/dispatch-batch', async (req, res) => {
     let errorMessage = '';
 
     // If LINE OA Messaging API Token + Tenant LINE User ID (U...) exist, push directly via LINE API!
-    // Sends BOTH: (1) Bill detail Flex/Text (with PDF link) + (2) Half-A4 Receipt JPEG image (`type: 'image'`)
+    // Sends BOTH: (1) Dedicated Half-A4 Receipt JPEG image (`type: 'image'`) FIRST + (2) Bill detail Flex/Text (with JPEG & PDF links)
     if (lineToken && tenant?.line_user_id && /^U[0-9a-f]{10,}$/i.test(tenant.line_user_id.trim())) {
       try {
         const messages = [];
-        if (sendMode === 'flex') {
-          messages.push({
-            type: 'flex',
-            altText: `แจ้งค่าเช่า ${billingMonth} ${billingYearBe} ห้อง ${rmNo} ยอดรวม ฿${built.total_amount.toLocaleString()}`,
-            contents: built.flex_message_template
-          });
-        } else {
-          messages.push({ type: 'text', text: built.text_message });
-        }
-
-        // Message #2: Dedicated Half-A4 Receipt JPEG image directly displayed in LINE chat
+        // Message #1: Dedicated Half-A4 Receipt JPEG image directly displayed in LINE chat
         if (receiptImageUrl && /^https:\/\//i.test(receiptImageUrl)) {
           messages.push({
             type: 'image',
             originalContentUrl: receiptImageUrl,
             previewImageUrl: receiptImageUrl
           });
+        }
+
+        // Message #2: Bill detail Flex Card (with JPEG & PDF buttons) or Text (with JPEG & PDF links)
+        if (sendMode === 'flex') {
+          messages.push({
+            type: 'flex',
+            altText: `แจ้งค่าเช่า ${billingMonth} ${billingYearBe} ห้อง ${rmNo} ยอดรวม ฿${built.total_amount.toLocaleString('en-US')}`,
+            contents: built.flex_message_template
+          });
+        } else {
+          messages.push({ type: 'text', text: built.text_message });
         }
 
         const pushRes = await fetch('https://api.line.me/v2/bot/message/push', {
@@ -2815,14 +2895,27 @@ app.get('/api/line/template/:roomNumber', async (req, res) => {
   const billingMonth = String(req.query.billing_month || 'มกราคม');
   const billingYearBe = Number(req.query.billing_year_be || 2570);
 
-  const [{ data: settings }, { data: room }, { data: tenant }, { data: note }] = await Promise.all([
+  const [{ data: settings }, { data: room }, { data: tenant }, { data: note }, { data: lastLog }] = await Promise.all([
     supabase.from('payment_settings').select('*').limit(1).maybeSingle(),
     supabase.from('rooms').select('*').eq('room_number', roomNumber).maybeSingle(),
     supabase.from('tenants').select('*').eq('room_number', roomNumber).eq('is_active', true).maybeSingle(),
-    supabase.from('monthly_meter_notes').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle()
+    supabase.from('monthly_meter_notes').select('*').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).maybeSingle(),
+    supabase.from('line_dispatch_logs').select('receipt_image_url, receipt_pdf_url').eq('room_number', roomNumber).eq('billing_month', billingMonth).eq('billing_year_be', billingYearBe).order('sent_at', { ascending: false }).limit(1).maybeSingle()
   ]);
 
-  const built = buildLineBillPayload({ settings, room, tenant, note, billingMonth, billingYearBe });
+  const receiptImageUrl = String(req.query.receipt_image_url || lastLog?.receipt_image_url || '').trim();
+  const receiptPdfUrl = String(req.query.receipt_pdf_url || lastLog?.receipt_pdf_url || '').trim();
+
+  const built = buildLineBillPayload({
+    settings,
+    room,
+    tenant,
+    note,
+    billingMonth,
+    billingYearBe,
+    receiptImageUrl,
+    receiptPdfUrl
+  });
 
   res.json({
     room_number: roomNumber,
@@ -2831,6 +2924,8 @@ app.get('/api/line/template/:roomNumber', async (req, res) => {
     tenant_line_id: tenant?.line_id || '',
     tenant_line_user_id: tenant?.line_user_id || '',
     line_oa_configured: Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN),
+    receipt_image_url: receiptImageUrl,
+    receipt_pdf_url: receiptPdfUrl,
     text_message: built.text_message,
     flex_message_template: built.flex_message_template,
     share_url: built.share_url,

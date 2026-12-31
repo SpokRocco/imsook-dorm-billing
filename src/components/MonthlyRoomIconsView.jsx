@@ -1,12 +1,19 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Home, DoorOpen, CheckCircle2, Clock, AlertTriangle, Search, Sparkles,
   Building2, Layers, MapPin, ChevronLeft, ChevronRight, X, Calculator,
   History, SlidersHorizontal, ArrowUpRight, ArrowDownRight, Minus, Plus, Save, RefreshCw, RotateCcw, Lock, Unlock,
-  Footprints, CreditCard, Upload, MessageCircle, Copy, ExternalLink
+  Footprints, CreditCard, Upload, MessageCircle, Copy, ExternalLink, FileImage, FileText, ClipboardCopy, Send, Download
 } from 'lucide-react';
 import { THAI_MONTHS, formatCurrency, toThaiBahtText } from '../utils/bahtText.js';
+import {
+  renderHalfA4ElementToJpegAndPdf,
+  copyReceiptImageToClipboard,
+  downloadBlobFile,
+  canNativeShareFiles
+} from '../utils/pdfGenerator.js';
 import QuickMeterWalkthroughModal from './QuickMeterWalkthroughModal.jsx';
+import ReceiptHalfA4 from './ReceiptHalfA4.jsx';
 
 const ZONE_THEMES = {
   amber: {
@@ -142,8 +149,10 @@ export default function MonthlyRoomIconsView({
   const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'paid' | 'unpaid' | 'overdue'
   const [savingPayment, setSavingPayment] = useState(false);
   const [linePreview, setLinePreview] = useState(null);
+  const [lineReceiptAsset, setLineReceiptAsset] = useState(null);
   const [loadingLine, setLoadingLine] = useState(false);
   const [showFlexJson, setShowFlexJson] = useState(false);
+  const popupReceiptRef = useRef(null);
 
   const fetchRoomsData = useCallback(async () => {
     setLoading(true);
@@ -227,6 +236,7 @@ export default function MonthlyRoomIconsView({
     });
     setActiveRoomDraft(prepared);
     setLinePreview(null);
+    setLineReceiptAsset(null);
     setShowFlexJson(false);
     setRetroactiveMode(Boolean(item.edit_count > 0 && item.is_recorded));
     setCorrectionReason(item.admin_correction_reason || 'แก้ไขตัวเลขมิเตอร์ที่จดคลาดเคลื่อน (Human Error)');
@@ -280,8 +290,47 @@ export default function MonthlyRoomIconsView({
     if (!activeRoomDraft?.room_number) return;
     setLoadingLine(true);
     try {
+      await new Promise((r) => setTimeout(r, 80));
+      let uploadedAssets = null;
+      if (popupReceiptRef.current) {
+        const rendered = await renderHalfA4ElementToJpegAndPdf({
+          element: popupReceiptRef.current,
+          includeJpeg: true,
+          includePdf: true,
+          jpegQuality: 0.90
+        });
+        const upRes = await fetch('/api/line/upload-receipt-assets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room_number: activeRoomDraft.room_number,
+            billing_month: billingMonth,
+            billing_year_be: billingYearBe,
+            jpeg_base64: rendered.jpegBase64,
+            pdf_base64: rendered.pdfBase64,
+            include_payload: true,
+            record_prepared: true
+          })
+        });
+        const upJson = await upRes.json();
+        if (upRes.ok) {
+          uploadedAssets = {
+            ...rendered,
+            receiptImageUrl: upJson.receipt_image_url || '',
+            receiptPdfUrl: upJson.receipt_pdf_url || ''
+          };
+          setLineReceiptAsset(uploadedAssets);
+        }
+      }
+
+      const qp = new URLSearchParams({
+        billing_month: billingMonth,
+        billing_year_be: String(billingYearBe),
+        ...(uploadedAssets?.receiptImageUrl ? { receipt_image_url: uploadedAssets.receiptImageUrl } : {}),
+        ...(uploadedAssets?.receiptPdfUrl ? { receipt_pdf_url: uploadedAssets.receiptPdfUrl } : {})
+      });
       const res = await fetch(
-        `/api/line/template/${encodeURIComponent(activeRoomDraft.room_number)}?billing_month=${encodeURIComponent(billingMonth)}&billing_year_be=${billingYearBe}`
+        `/api/line/template/${encodeURIComponent(activeRoomDraft.room_number)}?${qp.toString()}`
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'โหลด LINE OA Template ไม่สำเร็จ');
@@ -290,6 +339,49 @@ export default function MonthlyRoomIconsView({
       if (showToast) showToast(err.message, 'error');
     } finally {
       setLoadingLine(false);
+    }
+  };
+
+  const handleSharePopupLineWithReceipt = async (format = 'jpeg') => {
+    if (!activeRoomDraft?.room_number || !linePreview) return;
+    const safeRoom = String(activeRoomDraft.room_number).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const jpegFilename = `ใบเสร็จครึ่งA4_ห้อง${safeRoom}_${billingMonth}_${billingYearBe}.jpg`;
+    const pdfFilename = `ใบเสร็จครึ่งA4_ห้อง${safeRoom}_${billingMonth}_${billingYearBe}.pdf`;
+    const files = [];
+    if (format === 'pdf' && lineReceiptAsset?.pdfBlob) {
+      files.push(new File([lineReceiptAsset.pdfBlob], pdfFilename, { type: 'application/pdf' }));
+    } else if (lineReceiptAsset?.jpegBlob) {
+      files.push(new File([lineReceiptAsset.jpegBlob], jpegFilename, { type: 'image/jpeg' }));
+    }
+
+    if (canNativeShareFiles(files)) {
+      try {
+        await navigator.clipboard.writeText(linePreview.text_message || '').catch(() => {});
+        await navigator.share({
+          title: `ใบเสร็จค่าเช่าห้อง ${activeRoomDraft.room_number} (${billingMonth} ${billingYearBe})`,
+          text: linePreview.text_message || '',
+          files
+        });
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    if (format === 'pdf') {
+      if (lineReceiptAsset?.pdfBlob) downloadBlobFile(lineReceiptAsset.pdfBlob, pdfFilename);
+      if (linePreview.share_url) window.open(linePreview.share_url, '_blank', 'noopener,noreferrer');
+      if (showToast) showToast('ดาวน์โหลด PDF ครึ่ง A4 และเปิด LINE Share พร้อมลิงก์ใบเสร็จแล้ว!');
+    } else {
+      const copied = lineReceiptAsset?.jpegDataUrl ? await copyReceiptImageToClipboard(lineReceiptAsset.jpegDataUrl) : false;
+      if (linePreview.share_url) window.open(linePreview.share_url, '_blank', 'noopener,noreferrer');
+      if (showToast) {
+        showToast(
+          copied
+            ? 'เปิด LINE Share พร้อมลิงก์ใบเสร็จ และคัดลอกรูปใบเสร็จครึ่ง A4 ลงคลิปบอร์ดแล้ว (กด ⌘V / Ctrl+V ในแชท LINE ได้ทันที!)'
+            : 'เปิด LINE Share พร้อมลิงก์ใบเสร็จครึ่ง A4 (JPEG+PDF) เรียบร้อย!'
+        );
+      }
     }
   };
 
@@ -1667,13 +1759,31 @@ export default function MonthlyRoomIconsView({
                       onClick={handleLoadLineTemplate}
                       className="px-3 py-1.5 rounded-xl bg-[#06C755] hover:brightness-95 text-white font-extrabold cursor-pointer"
                     >
-                      {loadingLine ? 'กำลังสร้าง...' : 'สร้างข้อความบิล LINE Template'}
+                      {loadingLine ? 'กำลังสร้างใบเสร็จครึ่ง A4...' : 'สร้างบิล + ใบเสร็จครึ่ง A4 ส่ง LINE'}
                     </button>
                   </div>
                 </div>
 
                 {linePreview && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    {linePreview.receipt_image_url && (
+                      <div className="bg-white p-2 rounded-xl border border-emerald-200">
+                        <div className="text-[11px] font-extrabold text-emerald-800 mb-1 flex items-center justify-between">
+                          <span>✓ สร้างใบเสร็จครึ่ง A4 (JPEG + PDF) แนบพร้อมส่งแล้ว</span>
+                          <div className="flex items-center gap-2">
+                            <a href={linePreview.receipt_image_url} target="_blank" rel="noopener noreferrer" className="underline text-emerald-700">เปิด JPEG</a>
+                            {linePreview.receipt_pdf_url && (
+                              <a href={linePreview.receipt_pdf_url} target="_blank" rel="noopener noreferrer" className="underline text-sky-700">เปิด PDF</a>
+                            )}
+                          </div>
+                        </div>
+                        <img
+                          src={linePreview.receipt_image_url}
+                          alt={`ใบเสร็จครึ่ง A4 ห้อง ${activeRoomDraft.room_number}`}
+                          className="w-full max-h-48 object-contain rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    )}
                     <textarea
                       readOnly
                       rows={8}
@@ -1683,18 +1793,67 @@ export default function MonthlyRoomIconsView({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        onClick={() => handleSharePopupLineWithReceipt('jpeg')}
+                        className="px-3 py-1.5 rounded-xl bg-[#06C755] hover:brightness-95 text-white font-extrabold cursor-pointer flex items-center gap-1"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>ส่งรูป JPEG + ข้อความเข้า LINE</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSharePopupLineWithReceipt('pdf')}
+                        className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer flex items-center gap-1"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>ส่งไฟล์ PDF เข้า LINE</span>
+                      </button>
+                      {lineReceiptAsset?.jpegDataUrl && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyReceiptImageToClipboard(lineReceiptAsset.jpegDataUrl);
+                            if (showToast) showToast(ok ? 'คัดลอกรูปใบเสร็จครึ่ง A4 แล้ว! กด ⌘V / Ctrl+V วางในแชท LINE ได้ทันที' : 'คัดลอกรูปไม่สำเร็จ', ok ? 'success' : 'error');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 font-extrabold cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardCopy className="w-3.5 h-3.5" />
+                          <span>คัดลอกรูปใบเสร็จ</span>
+                        </button>
+                      )}
+                      {lineReceiptAsset?.jpegBlob && (
+                        <button
+                          type="button"
+                          onClick={() => downloadBlobFile(lineReceiptAsset.jpegBlob, `ใบเสร็จครึ่งA4_ห้อง${activeRoomDraft.room_number}_${billingMonth}_${billingYearBe}.jpg`)}
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold cursor-pointer flex items-center gap-1"
+                        >
+                          <FileImage className="w-3.5 h-3.5" />
+                          <span>โหลด JPEG</span>
+                        </button>
+                      )}
+                      {lineReceiptAsset?.pdfBlob && (
+                        <button
+                          type="button"
+                          onClick={() => downloadBlobFile(lineReceiptAsset.pdfBlob, `ใบเสร็จครึ่งA4_ห้อง${activeRoomDraft.room_number}_${billingMonth}_${billingYearBe}.pdf`)}
+                          className="px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 font-bold cursor-pointer flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>โหลด PDF</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
                         onClick={handleCopyLineText}
                         className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold cursor-pointer flex items-center gap-1"
                       >
                         <Copy className="w-3.5 h-3.5" />
-                        <span>คัดลอกข้อความบิล</span>
+                        <span>คัดลอกข้อความ+ลิงก์</span>
                       </button>
                       {linePreview.tenant_line_id && (
                         <a
                           href={`https://line.me/ti/p/~${encodeURIComponent(linePreview.tenant_line_id.replace(/^@/, ''))}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-xl bg-[#06C755] text-white font-extrabold flex items-center gap-1"
+                          className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-extrabold flex items-center gap-1"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           <span>เปิดแชท LINE ผู้เช่า</span>
@@ -1715,6 +1874,27 @@ export default function MonthlyRoomIconsView({
                     )}
                   </div>
                 )}
+
+                {/* Hidden Half-A4 Receipt Staging Element for Single-Room Popup LINE Attachment */}
+                <div
+                  aria-hidden="true"
+                  style={{ position: 'fixed', left: '-99999px', top: '0', pointerEvents: 'none', opacity: 1, zIndex: -1 }}
+                >
+                  <div
+                    ref={popupReceiptRef}
+                    style={{ width: '210mm', height: '148.5mm', backgroundColor: '#ffffff', overflow: 'hidden' }}
+                  >
+                    <ReceiptHalfA4
+                      doc={{
+                        ...activeRoomDraft,
+                        billing_month: billingMonth,
+                        billing_year_be: billingYearBe
+                      }}
+                      settings={settings}
+                      editable={false}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 

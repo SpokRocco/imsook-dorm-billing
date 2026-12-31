@@ -250,7 +250,9 @@ export async function renderHalfA4ElementToJpegAndPdf({
   const jpegDataUrl = await toJpeg(element, jpegOpts);
 
   const jpegBase64 = includeJpeg ? (jpegDataUrl.split(',')[1] || '') : '';
+  const jpegBlob = includeJpeg ? base64ToBlob(jpegBase64, 'image/jpeg') : null;
   let pdfBase64 = '';
+  let pdfBlob = null;
 
   if (includePdf) {
     const pdf = new jsPDF({
@@ -271,7 +273,77 @@ export async function renderHalfA4ElementToJpegAndPdf({
     pdf.addImage(jpegDataUrl, 'JPEG', offsetX, 0, drawW, drawH, undefined, 'FAST');
     const pdfUri = pdf.output('datauristring');
     pdfBase64 = pdfUri.split(',')[1] || '';
+    pdfBlob = pdf.output('blob');
   }
 
-  return { jpegDataUrl, jpegBase64, pdfBase64 };
+  return { jpegDataUrl, jpegBase64, jpegBlob, pdfBase64, pdfBlob };
+}
+
+export function base64ToBlob(base64, mimeType = 'application/octet-stream') {
+  if (!base64) return null;
+  const clean = base64.replace(/^data:[^;]+;base64,/, '');
+  const binary = atob(clean);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+export async function convertImageDataUrlToPngBlob(imageDataUrl) {
+  const img = await loadImage(imageDataUrl);
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('ไม่สามารถสร้างรูป PNG สำหรับคลิปบอร์ดได้'));
+    }, 'image/png');
+  });
+}
+
+export async function copyReceiptImageToClipboard(imageDataUrl) {
+  if (typeof navigator === 'undefined' || !navigator.clipboard || typeof window.ClipboardItem === 'undefined') {
+    return false;
+  }
+  try {
+    const pngBlob = await convertImageDataUrlToPngBlob(imageDataUrl);
+    await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': pngBlob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function downloadBlobFile(blob, filename) {
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export function canNativeShareFiles(files) {
+  try {
+    return (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      Array.isArray(files) &&
+      files.length > 0 &&
+      navigator.canShare({ files })
+    );
+  } catch {
+    return false;
+  }
 }
